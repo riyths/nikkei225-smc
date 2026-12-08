@@ -1142,7 +1142,7 @@ function renderNgGuard(smc) {
       warnings.push(`【上位足IR】日足Bearish IR(${fmtNum(smc.recentBearIr.price)})が頭上に控えています。`);
     }
     if (smc.activeUnfilledBearFvg && smc.curPrice >= smc.activeUnfilledBearFvg.ce && smc.curPrice <= smc.activeUnfilledBearFvg.top) {
-      warnings.push(`【上位足FVGレジスタンス】日足Bearish FVGの50%(CE ${fmtNum(smc.activeUnfilledBearFvg.ce)})以上まで到達しており、急反落リスクが高い帯域です。`);
+      warnings.push(`【上位足FVGレジスタンス】日足Bearish FVGの50%(CE ${fmtNum(smc.activeUnfilledBearFvg.ce)})以上まで到達しています（CE到達自体の反落優位性は日経日足では未確認）。`);
     }
   } else {
     if (pd.zone === 'Discount') warnings.push(`【NG警告】現在地は ${pd.name} の Discount(${fmtNum(pd.pct, 1)}%) です。Discountでの追っかけショートは遅すぎる典型的なNGエントリーです。`);
@@ -1151,7 +1151,7 @@ function renderNgGuard(smc) {
       warnings.push(`【上位足IR】日足Bullish IR(${fmtNum(smc.recentBullIr.price)})が直下のサポートとして控えています。`);
     }
     if (smc.activeUnfilledBullFvg && smc.curPrice <= smc.activeUnfilledBullFvg.ce && smc.curPrice >= smc.activeUnfilledBullFvg.bottom) {
-      warnings.push(`【上位足FVGサポート】日足Bullish FVGの50%(CE ${fmtNum(smc.activeUnfilledBullFvg.ce)})以下まで到達しており、急反転リスクが高い帯域です。`);
+      warnings.push(`【上位足FVGサポート】日足Bullish FVGの50%(CE ${fmtNum(smc.activeUnfilledBullFvg.ce)})以下まで到達しています（CE到達自体の反転優位性は日経日足では未確認）。`);
     }
   }
 
