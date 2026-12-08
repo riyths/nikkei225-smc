@@ -10,6 +10,10 @@ import {
   filterConfirmedBars
 } from '../js/smc_engine.js';
 import {
+  REGIME_SMA_PERIOD,
+  classifyRegimes,
+  computeRegimeBaselines,
+  summarizeByRegime,
   evaluateForwardOutcomes,
   summarizeBacktestSignals,
   runBacktest
@@ -187,6 +191,8 @@ test('先読み防止テスト: データを途中で切り取っても、およ
   const simplify = (sigs) => sigs.map(s => ({
     date: s.date,
     direction: s.direction,
+    regime: s.regime,
+    sma200: Number.isFinite(s.sma200) ? Number(s.sma200.toFixed(6)) : null,
     p1Kind: s.principles.liquidity.kind,
     p1Level: s.principles.liquidity.level,
     p1SweepDate: s.principles.liquidity.sweepDate,
@@ -379,6 +385,185 @@ test('本番データ (nikkei225.json) での厳密判定置き換え・スコ�
   assert.equal(bt.summary.bearish.totalSignals, 39);
   assert.equal(bt.latestSignal.date, '2026-11-25');
   assert.equal(bt.latestSignal.direction, 'Bullish');
+
+  // レジーム別集計・営業日数・合計一致の検証
+  assert.equal(bt.meta.regimeSmaPeriod, 200);
+  assert.deepEqual(bt.meta.regimeDayCounts, { uptrend: 279, downtrend: 21, unclassified: 199 });
+  assert.equal(
+    bt.regimeSummary.uptrend.all.totalSignals +
+      bt.regimeSummary.downtrend.all.totalSignals +
+      bt.regimeSummary.unclassified.all.totalSignals,
+    bt.summary.all.totalSignals
+  );
+  assert.equal(bt.regimeSummary.uptrend.bullish.totalSignals, 22);
+  assert.equal(bt.regimeSummary.uptrend.bearish.totalSignals, 9);
+  assert.equal(bt.regimeSummary.downtrend.bullish.totalSignals, 1);
+  assert.equal(bt.regimeSummary.downtrend.bearish.totalSignals, 0);
+  assert.equal(bt.regimeSummary.unclassified.bullish.totalSignals, 2);
+  assert.equal(bt.regimeSummary.unclassified.bearish.totalSignals, 30);
+});
+
+test('レジーム分類単体テスト: 200日SMA上下判定・境界一致・200本未満は分類不能・先読みなし', () => {
+  // 205本の合成データ（最初の200本は全て c=10000 → 200本目(t=199)は SMA=10000 かつ 終値=10000 で境界テスト）
+  const bars = [];
+  for (let i = 0; i < 200; i++) {
+    bars.push({ date: `2025-01-${String(i + 1).padStart(3, '0')}`, o: 10000, h: 10100, l: 9900, c: 10000 });
+  }
+  // t=200: c=10200 → SMA = (199*10000 + 10200)/200 = 10001 → close(10200) >= 10001 → uptrend
+  bars.push({ date: '2025-02-001', o: 10000, h: 10300, l: 9950, c: 10200 });
+  // t=201: c=9800  → SMA = (198*10000 + 10200 + 9800)/200 = 10000 → close(9800) < 10000 → downtrend
+  bars.push({ date: '2025-02-002', o: 10200, h: 10200, l: 9700, c: 9800 });
+  // t=202: c=9999  → SMA = (197*10000 + 10200 + 9800 + 9999)/200 = 9999.995 → close(9999) < 9999.995 → downtrend
+  bars.push({ date: '2025-02-003', o: 9800, h: 10050, l: 9750, c: 9999 });
+  // t=203: c=10000 → SMA = (196*10000 + 10200 + 9800 + 9999 + 10000)/200 = 9999.995 → close(10000) >= 9999.995 → uptrend
+  bars.push({ date: '2025-02-004', o: 9999, h: 10050, l: 9950, c: 10000 });
+
+  assert.equal(REGIME_SMA_PERIOD, 200);
+  const regimes = classifyRegimes(bars);
+  assert.equal(regimes.length, bars.length);
+
+  // 0..198 (200本未満) はすべて分類不能
+  for (let i = 0; i < 199; i++) {
+    assert.equal(regimes[i].regime, 'unclassified');
+    assert.equal(regimes[i].label, '分類不能');
+    assert.equal(regimes[i].sma200, null);
+    assert.equal(regimes[i].diffPct, null);
+  }
+
+  // t=199 (200本目): close === sma200 (10000) は「以上」なので上昇局面
+  assert.equal(regimes[199].sma200, 10000);
+  assert.equal(regimes[199].regime, 'uptrend');
+  assert.equal(regimes[199].label, '上昇局面');
+  assert.equal(regimes[199].diffPct, 0);
+
+  // t=200: 上昇局面
+  assert.equal(regimes[200].sma200, 10001);
+  assert.equal(regimes[200].regime, 'uptrend');
+
+  // t=201: 下落局面
+  assert.equal(regimes[201].sma200, 10000);
+  assert.equal(regimes[201].regime, 'downtrend');
+  assert.equal(regimes[201].label, '下落局面');
+  assert.equal(Number(regimes[201].diffPct.toFixed(4)), -2);
+
+  // t=202: 下落局面、t=203: 上昇局面へ復帰
+  assert.equal(Number(regimes[202].sma200.toFixed(4)), 9999.995);
+  assert.equal(regimes[202].regime, 'downtrend');
+  assert.equal(Number(regimes[203].sma200.toFixed(4)), 9999.995);
+  assert.equal(regimes[203].regime, 'uptrend');
+
+  // 先読みなし検証: t=202 以降のデータを極端に改変しても t=0..201 の分類と SMA が完全一致すること
+  const mutated = bars.map((b, idx) => (idx >= 202 ? { ...b, c: 50000 } : b));
+  const mutatedRegimes = classifyRegimes(mutated);
+  assert.deepEqual(mutatedRegimes.slice(0, 202), regimes.slice(0, 202));
+});
+
+test('ベースライン計算 & レジーム別超過分 手計算照合テスト', () => {
+  // period=3 の10本合成データで全営業日ベースラインと超過分を手計算と照合する
+  const closes = [100, 100, 100, 110, 110, 100, 80, 80, 100, 90];
+  const bars = closes.map((c, i) => ({
+    date: `2026-03-${String(i + 1).padStart(2, '0')}`,
+    o: c,
+    h: c,
+    l: c,
+    c
+  }));
+
+  const regimes = classifyRegimes(bars, 3);
+  // 期待レジーム:
+  // t=0,1: unclassified (2日)
+  // t=2(100>=100), t=3(110>=103.33), t=4(110>=106.67), t=8(100>=86.67), t=9(90>=90): uptrend (5日)
+  // t=5(100<106.67), t=6(80<96.67), t=7(80<86.67): downtrend (3日)
+  assert.deepEqual(
+    regimes.map(r => r.regime),
+    [
+      'unclassified', 'unclassified',
+      'uptrend', 'uptrend', 'uptrend',
+      'downtrend', 'downtrend', 'downtrend',
+      'uptrend', 'uptrend'
+    ]
+  );
+
+  const baselines = computeRegimeBaselines(bars, regimes, [1, 3]);
+  assert.equal(baselines.unclassified.totalDays, 2);
+  assert.equal(baselines.uptrend.totalDays, 5);
+  assert.equal(baselines.downtrend.totalDays, 3);
+
+  // 上昇局面 1d (t=2,3,4,8; t=9は末尾で除外): returns = [+10%, 0%, -100/11%, -10%]
+  //   Bullish: hit=1/4 (25%), avg = -25/11% (-2.2727%)
+  //   Bearish: hit=2/4 (50%), avg = +25/11% (+2.2727%) ※0%はどちらのhitにも入らない
+  assert.equal(baselines.uptrend.bullish.horizons[1].evaluatedCount, 4);
+  assert.equal(baselines.uptrend.bullish.horizons[1].hitCount, 1);
+  assert.equal(baselines.uptrend.bullish.horizons[1].hitRatePct, 25);
+  assert.equal(Number(baselines.uptrend.bullish.horizons[1].avgReturnPct.toFixed(6)), Number((-25 / 11).toFixed(6)));
+  assert.equal(baselines.uptrend.bearish.horizons[1].evaluatedCount, 4);
+  assert.equal(baselines.uptrend.bearish.horizons[1].hitCount, 2);
+  assert.equal(baselines.uptrend.bearish.horizons[1].hitRatePct, 50);
+  assert.equal(Number(baselines.uptrend.bearish.horizons[1].avgReturnPct.toFixed(6)), Number((25 / 11).toFixed(6)));
+
+  // 上昇局面 3d (t=2,3,4; t=8,9は除外): returns = [0%, -300/11%, -300/11%]
+  //   Bullish: hit=0/3 (0%), avg = -200/11%
+  //   Bearish: hit=2/3 (66.6667%), avg = +200/11%
+  assert.equal(baselines.uptrend.bullish.horizons[3].evaluatedCount, 3);
+  assert.equal(baselines.uptrend.bullish.horizons[3].hitCount, 0);
+  assert.equal(baselines.uptrend.bullish.horizons[3].hitRatePct, 0);
+  assert.equal(Number(baselines.uptrend.bullish.horizons[3].avgReturnPct.toFixed(6)), Number((-200 / 11).toFixed(6)));
+  assert.equal(baselines.uptrend.bearish.horizons[3].hitCount, 2);
+  assert.equal(Number(baselines.uptrend.bearish.horizons[3].hitRatePct.toFixed(4)), 66.6667);
+  assert.equal(Number(baselines.uptrend.bearish.horizons[3].avgReturnPct.toFixed(6)), Number((200 / 11).toFixed(6)));
+
+  // 下落局面 1d (t=5,6,7): returns = [-20%, 0%, +25%]
+  //   Bullish: hit=1/3 (33.3333%), avg = +5/3%
+  //   Bearish: hit=1/3 (33.3333%), avg = -5/3%
+  assert.equal(baselines.downtrend.bullish.horizons[1].evaluatedCount, 3);
+  assert.equal(baselines.downtrend.bullish.horizons[1].hitCount, 1);
+  assert.equal(Number(baselines.downtrend.bullish.horizons[1].hitRatePct.toFixed(4)), 33.3333);
+  assert.equal(Number(baselines.downtrend.bullish.horizons[1].avgReturnPct.toFixed(6)), Number((5 / 3).toFixed(6)));
+  assert.equal(baselines.downtrend.bearish.horizons[1].hitCount, 1);
+  assert.equal(Number(baselines.downtrend.bearish.horizons[1].avgReturnPct.toFixed(6)), Number((-5 / 3).toFixed(6)));
+
+  // 下落局面 3d (t=5,6; t=7は除外): returns = [0%, +12.5%]
+  //   Bullish: hit=1/2 (50%), avg = +6.25%
+  //   Bearish: hit=0/2 (0%), avg = -6.25%
+  assert.equal(baselines.downtrend.bullish.horizons[3].evaluatedCount, 2);
+  assert.equal(baselines.downtrend.bullish.horizons[3].hitRatePct, 50);
+  assert.equal(baselines.downtrend.bullish.horizons[3].avgReturnPct, 6.25);
+  assert.equal(baselines.downtrend.bearish.horizons[3].hitRatePct, 0);
+  assert.equal(baselines.downtrend.bearish.horizons[3].avgReturnPct, -6.25);
+
+  // summarizeByRegime の超過分検証（上昇局面 Bullish 2件、下落局面 Bearish 0件）
+  const mockSignals = [
+    {
+      direction: 'Bullish',
+      regime: 'uptrend',
+      outcomes: { 1: { returnPct: 10, isHit: true }, 3: { returnPct: 0, isHit: false } },
+      maxAdverse5dPct: null
+    },
+    {
+      direction: 'Bullish',
+      regime: 'uptrend',
+      outcomes: { 1: { returnPct: 0, isHit: false }, 3: { returnPct: -10, isHit: false } },
+      maxAdverse5dPct: null
+    }
+  ];
+  const regSum = summarizeByRegime(mockSignals, baselines, [1, 3]);
+
+  // 上昇局面 Bullish 1d: sig = 50% / +5.0%, base = 25% / -25/11%, excess = +25pt / +80/11%
+  const upBull1 = regSum.uptrend.bullish.horizons[1];
+  assert.equal(upBull1.hitRatePct, 50);
+  assert.equal(upBull1.avgReturnPct, 5);
+  assert.equal(upBull1.excessHitRatePct, 25);
+  assert.equal(Number(upBull1.excessAvgReturnPct.toFixed(6)), Number((80 / 11).toFixed(6)));
+
+  // 下落局面 Bearish (0件): シグナル値・超過分は null だがベースラインは保持される
+  const dnBear1 = regSum.downtrend.bearish.horizons[1];
+  assert.equal(regSum.downtrend.bearish.totalSignals, 0);
+  assert.equal(dnBear1.evaluatedCount, 0);
+  assert.equal(dnBear1.hitRatePct, null);
+  assert.equal(dnBear1.excessHitRatePct, null);
+  assert.equal(dnBear1.excessAvgReturnPct, null);
+  assert.equal(dnBear1.baseline.evaluatedCount, 3);
+  assert.equal(dnBear1.baseline.hitCount, 1);
 });
 
 test('UI レンダリング検証 (Node DOM モック): ダッシュボード厳密判定とバックテストタブ・フィルタがエラーなく描画される', () => {
@@ -393,6 +578,8 @@ test('UI レンダリング検証 (Node DOM モック): ダッシュボード厳
     'btMetaSummary',
     'btKpiRow',
     'btSummaryTableBody',
+    'btRegimeMeta',
+    'btRegimeTableBody',
     'btLogCount',
     'btSignalTableBody'
   ];
@@ -472,8 +659,20 @@ test('UI レンダリング検証 (Node DOM モック): ダッシュボード厳
     assert.ok(elements.get('btKpiRow').innerHTML.includes('64件'));
     assert.ok(elements.get('btSummaryTableBody').innerHTML.includes('Bullish (買い)'));
     assert.ok(elements.get('btSummaryTableBody').innerHTML.includes('Bearish (売り)'));
+    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('上昇局面 279日 (31件)'));
+    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('下落局面 21日 (1件)'));
+    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('分類不能 199日 (32件)'));
+    assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('上昇局面'));
+    assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('下落局面'));
+    assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('分類不能'));
+    assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('基準'));
+    assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('超過'));
+    assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('0件'));
     assert.equal(elements.get('btLogCount').textContent, '64件');
     assert.ok(elements.get('btSignalTableBody').innerHTML.includes('2026-11-25'));
+    assert.ok(elements.get('btSignalTableBody').innerHTML.includes('>上昇<'));
+    assert.ok(elements.get('btSignalTableBody').innerHTML.includes('>下落<'));
+    assert.ok(elements.get('btSignalTableBody').innerHTML.includes('>分類不能<'));
 
     // フィルタを Bullish のみに変更して再描画（キャッシュ利用・25件に絞り込み）
     state.btFilter = 'Bullish';

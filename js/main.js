@@ -722,7 +722,7 @@ function fmtPctCell(val, signed = false) {
 
 function renderBacktestView(backtest) {
   if (!backtest) return;
-  const { meta, signals, summary } = backtest;
+  const { meta, signals, summary, regimeSummary } = backtest;
 
   const metaEl = document.getElementById('btMetaSummary');
   if (metaEl) {
@@ -810,6 +810,103 @@ function renderBacktestView(backtest) {
     }).join('');
   }
 
+  const regimeMetaEl = document.getElementById('btRegimeMeta');
+  if (regimeMetaEl && regimeSummary) {
+    const up = regimeSummary.uptrend;
+    const dn = regimeSummary.downtrend;
+    const un = regimeSummary.unclassified;
+    regimeMetaEl.innerHTML = `
+      <span class="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">上昇局面 ${up.totalDays}日 (${up.all.totalSignals}件)</span>
+      <span class="px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/30 text-rose-300">下落局面 ${dn.totalDays}日 (${dn.all.totalSignals}件)</span>
+      <span class="px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700 text-slate-400">分類不能 ${un.totalDays}日 (${un.all.totalSignals}件)</span>
+    `;
+  }
+
+  const regimeBody = document.getElementById('btRegimeTableBody');
+  if (regimeBody && regimeSummary) {
+    const regimeDefs = [
+      { key: 'uptrend', title: '上昇局面', sub: '終値 ≧ 200日SMA', badgeCls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35', rowCls: '' },
+      { key: 'downtrend', title: '下落局面', sub: '終値 ＜ 200日SMA', badgeCls: 'bg-rose-500/15 text-rose-300 border-rose-500/35', rowCls: '' },
+      { key: 'unclassified', title: '分類不能', sub: '200本未満・分離集計', badgeCls: 'bg-slate-800 text-slate-300 border-slate-700', rowCls: 'bg-slate-900/30 text-slate-400' }
+    ];
+    const dirDefs = [
+      { key: 'bullish', label: 'Bullish', badgeCls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' },
+      { key: 'bearish', label: 'Bearish', badgeCls: 'bg-rose-500/15 text-rose-300 border-rose-500/35' }
+    ];
+
+    const renderRegimeHorizonCell = (hStat) => {
+      const base = hStat?.baseline;
+      const baseText = base && base.evaluatedCount > 0
+        ? `基準 ${fmtNum(base.hitRatePct, 1)}% / ${fmtSigned(base.avgReturnPct, 2)}% <span class="text-slate-500">(${base.hitCount}/${base.evaluatedCount})</span>`
+        : '基準 —';
+
+      if (!hStat || hStat.evaluatedCount === 0) {
+        return `
+          <td class="py-2.5 px-3 font-mono-num text-right align-top">
+            <div class="text-slate-500">— <span class="text-[10px]">(0件)</span></div>
+            <div class="text-[10px] text-slate-500 mt-0.5">${baseText}</div>
+          </td>
+        `;
+      }
+
+      const retCls = hStat.avgReturnPct >= 0 ? 'text-emerald-400' : 'text-rose-400';
+      const exHitCls = Number.isFinite(hStat.excessHitRatePct)
+        ? (hStat.excessHitRatePct >= 0 ? 'text-emerald-300' : 'text-rose-300')
+        : 'text-slate-500';
+      const exRetCls = Number.isFinite(hStat.excessAvgReturnPct)
+        ? (hStat.excessAvgReturnPct >= 0 ? 'text-emerald-300' : 'text-rose-300')
+        : 'text-slate-500';
+      const excessText = (Number.isFinite(hStat.excessHitRatePct) && Number.isFinite(hStat.excessAvgReturnPct))
+        ? `超過 <span class="${exHitCls}">${fmtSigned(hStat.excessHitRatePct, 1)}pt</span> / <span class="${exRetCls}">${fmtSigned(hStat.excessAvgReturnPct, 2)}%</span>`
+        : '超過 —';
+
+      return `
+        <td class="py-2.5 px-3 font-mono-num text-right align-top">
+          <div>
+            <span class="font-bold text-slate-100">${fmtNum(hStat.hitRatePct, 1)}%</span>
+            <span class="mx-1 text-slate-600">/</span>
+            <span class="${retCls}">${fmtSigned(hStat.avgReturnPct, 2)}%</span>
+            <span class="text-[10px] text-slate-400 ml-1">(${hStat.hitCount}/${hStat.evaluatedCount})</span>
+          </div>
+          <div class="text-[10px] text-slate-400 mt-0.5">${baseText}</div>
+          <div class="text-[10px] text-slate-400">${excessText}</div>
+        </td>
+      `;
+    };
+
+    const rowsHtml = [];
+    for (const rDef of regimeDefs) {
+      const rData = regimeSummary[rDef.key];
+      if (!rData) continue;
+      dirDefs.forEach((dDef, idx) => {
+        const dData = rData[dDef.key];
+        const borderTop = idx === 0 && rDef.key === 'unclassified' ? 'border-t-2 border-slate-700/80' : '';
+        rowsHtml.push(`
+          <tr class="hover:bg-slate-900/50 transition ${rDef.rowCls} ${borderTop}">
+            <td class="py-2.5 px-3 align-top whitespace-nowrap">
+              ${idx === 0
+                ? `<div class="flex items-center gap-1.5">
+                     <span class="text-[11px] font-semibold px-2 py-0.5 rounded border ${rDef.badgeCls}">${rDef.title}</span>
+                     <span class="font-mono-num text-[10px] text-slate-400">${rData.totalDays}日</span>
+                   </div>
+                   <div class="text-[10px] text-slate-500 mt-0.5">${rDef.sub}</div>`
+                : `<span class="text-[10px] text-slate-600 pl-2">└ 同上</span>`
+              }
+            </td>
+            <td class="py-2.5 px-3 align-top whitespace-nowrap">
+              <span class="text-[10px] font-semibold px-2 py-0.5 rounded border ${dDef.badgeCls}">${dDef.label}</span>
+            </td>
+            <td class="py-2.5 px-3 font-mono-num text-right font-bold align-top whitespace-nowrap ${dData.totalSignals === 0 ? 'text-slate-500' : 'text-slate-100'}">${dData.totalSignals}件</td>
+            ${renderRegimeHorizonCell(dData.horizons[1])}
+            ${renderRegimeHorizonCell(dData.horizons[3])}
+            ${renderRegimeHorizonCell(dData.horizons[5])}
+          </tr>
+        `);
+      });
+    }
+    regimeBody.innerHTML = rowsHtml.join('');
+  }
+
   const filtered = state.btFilter === 'all'
     ? signals
     : signals.filter(s => s.direction === state.btFilter);
@@ -819,7 +916,7 @@ function renderBacktestView(backtest) {
   const logBody = document.getElementById('btSignalTableBody');
   if (logBody) {
     if (filtered.length === 0) {
-      logBody.innerHTML = '<tr><td colspan="10" class="py-6 text-center text-slate-400">該当する厳密成立シグナルはありません。</td></tr>';
+      logBody.innerHTML = '<tr><td colspan="11" class="py-6 text-center text-slate-400">該当する厳密成立シグナルはありません。</td></tr>';
       return;
     }
     const fmtOutcomeTd = (out) => {
@@ -828,6 +925,22 @@ function renderBacktestView(backtest) {
       }
       const cls = out.returnPct > 0 ? 'text-emerald-400' : (out.returnPct < 0 ? 'text-rose-400' : 'text-slate-300');
       return `<td class="py-2 px-3 font-mono-num text-right font-semibold ${cls}" title="${out.targetDate} 終値 ${fmtNum(out.targetClose)}">${fmtSigned(out.returnPct, 2)}%</td>`;
+    };
+    const renderRegimeBadge = (s) => {
+      const reg = s.regime || 'unclassified';
+      if (reg === 'uptrend') {
+        const tip = Number.isFinite(s.sma200)
+          ? `上昇局面: 終値 ${fmtNum(s.close)} ≧ 200日SMA ${fmtNum(s.sma200)} (${fmtSigned(s.smaDiffPct, 2)}%)`
+          : '上昇局面';
+        return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded border bg-emerald-500/10 text-emerald-300 border-emerald-500/30 whitespace-nowrap" title="${tip}">上昇</span>`;
+      }
+      if (reg === 'downtrend') {
+        const tip = Number.isFinite(s.sma200)
+          ? `下落局面: 終値 ${fmtNum(s.close)} ＜ 200日SMA ${fmtNum(s.sma200)} (${fmtSigned(s.smaDiffPct, 2)}%)`
+          : '下落局面';
+        return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded border bg-rose-500/10 text-rose-300 border-rose-500/30 whitespace-nowrap" title="${tip}">下落</span>`;
+      }
+      return '<span class="text-[10px] font-semibold px-2 py-0.5 rounded border bg-slate-800/80 text-slate-400 border-slate-700 whitespace-nowrap" title="分類不能: 確定足が200本未満のため200日SMA算出対象外">分類不能</span>';
     };
     logBody.innerHTML = filtered.slice().reverse().map(s => {
       const isBull = s.direction === 'Bullish';
@@ -849,6 +962,7 @@ function renderBacktestView(backtest) {
         <tr class="hover:bg-slate-900/50 transition">
           <td class="py-2 px-3 font-mono-num font-semibold text-slate-100 whitespace-nowrap">${s.date}</td>
           <td class="py-2 px-3"><span class="text-[10px] font-semibold px-2 py-0.5 rounded border ${dirBadge}">${s.direction}</span></td>
+          <td class="py-2 px-3">${renderRegimeBadge(s)}</td>
           <td class="py-2 px-3 font-mono-num text-right text-slate-200">${fmtNum(s.close)}</td>
           <td class="py-2 px-3 text-slate-300" title="${p1.reason}">${p1Text}</td>
           <td class="py-2 px-3 text-slate-300" title="${p2.reason}">${p2Text}</td>
