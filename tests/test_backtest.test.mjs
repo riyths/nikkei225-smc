@@ -378,11 +378,11 @@ test('本番データ (nikkei225.json) での厳密判定置き換え・スコ�
   assert.equal(smc.confluenceStrict.bullish.principles.fvgIr.kind, null);
   assert.equal(smc.confluenceStrict.bullish.principles.pd.ok, true);
 
-  // バイアススコア・配点枠（最新確定 12-07 は -69、12-04 時点スライスは従来どおり -71）
-  assert.equal(smc.bias.score, -69);
+  // バイアススコア・配点枠（Phase 3E CE-D-V1: 最新確定 12-07 は -61、12-04 時点スライスは -63）
+  assert.equal(smc.bias.score, -61);
   assert.deepEqual(smc.bias.components.map(c => c.max), [35, 30, 25, 10]);
   const smc1204 = analyzeSMC(PROD_DATA.filter(b => b.date <= '2026-12-04'));
-  assert.equal(smc1204.bias.score, -71);
+  assert.equal(smc1204.bias.score, -63);
 
   // 本番10年 (2441本 / 確定足2440本) フルバックテストの再現性（原則2=IRタッチのみ V3 期待値）と計算時間
   const bt = runBacktest(PROD_DATA);

@@ -777,29 +777,20 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
       fvgIrNotes.push(`日足Bullish IR(${fmtNum(recentBullIr.price)})を下抜け無効化（弱気転換）。`);
     }
   }
+  // Phase 3E (CE-D-V1): 日足 FVG の CE 吸引（逆符号 ∓8・1.5% マージン）を廃止し、CE超の順符号(±12)と全埋め(±10)のみ維持
   if (activeUnfilledBullFvg) {
-    if (curPrice > activeUnfilledBullFvg.bottom && curPrice <= activeUnfilledBullFvg.top * 1.015) {
-      if (curPrice > activeUnfilledBullFvg.ce) {
-        fvgIrScore -= 8;
-        fvgIrNotes.push(`日足Bullish FVG(${fmtNum(activeUnfilledBullFvg.bottom)}〜${fmtNum(activeUnfilledBullFvg.top)})のCE(${fmtNum(activeUnfilledBullFvg.ce)})へ吸引中。`);
-      } else {
-        fvgIrScore += 12;
-        fvgIrNotes.push('日足Bullish FVGのCE以下まで均衡完了（サポート反発帯）。');
-      }
+    if (curPrice > activeUnfilledBullFvg.bottom && curPrice <= activeUnfilledBullFvg.ce) {
+      fvgIrScore += 12;
+      fvgIrNotes.push('日足Bullish FVGのCE以下まで均衡完了（サポート反発帯）。');
     } else if (curPrice <= activeUnfilledBullFvg.bottom) {
       fvgIrScore += 10;
       fvgIrNotes.push('日足Bullish FVG全埋め完了。');
     }
   }
   if (activeUnfilledBearFvg) {
-    if (curPrice < activeUnfilledBearFvg.top && curPrice >= activeUnfilledBearFvg.bottom * 0.985) {
-      if (curPrice < activeUnfilledBearFvg.ce) {
-        fvgIrScore += 8;
-        fvgIrNotes.push(`日足Bearish FVG(${fmtNum(activeUnfilledBearFvg.bottom)}〜${fmtNum(activeUnfilledBearFvg.top)})のCE(${fmtNum(activeUnfilledBearFvg.ce)})へ吸引中。`);
-      } else {
-        fvgIrScore -= 12;
-        fvgIrNotes.push('日足Bearish FVGのCE以上まで均衡完了（レジスタンス反落帯）。');
-      }
+    if (curPrice >= activeUnfilledBearFvg.ce && curPrice < activeUnfilledBearFvg.top) {
+      fvgIrScore -= 12;
+      fvgIrNotes.push('日足Bearish FVGのCE以上まで均衡完了（レジスタンス反落帯）。');
     } else if (curPrice >= activeUnfilledBearFvg.top) {
       fvgIrScore -= 10;
       fvgIrNotes.push('日足Bearish FVG全埋め完了。');

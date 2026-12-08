@@ -299,7 +299,7 @@ test('TODO-4 上位足検出アンカー: 完成した週足 FVG/IR および �
 
 test('HTF スコア反映: 配点総枠(35/30/25/10)を維持したまま完成済み月足・週足 FVG/IR が HTF 枠へ対称反映される', () => {
   // 1) FIXTURE_10_12: 進行中月(2026-12)・進行中週(2026-12-07)を除外 ->
-  //    完成週足 Bearish IR (57,775.16) 突破 (+2) のみが反映 (-6 → -4, 総合 -64)
+  //    完成週足 Bearish IR (57,775.16) 突破 (+2) のみが反映 (-6 → -4, 総合 -56 [Phase 3E CE-D-V1で吸引-8廃止])
   const smc10 = analyzeSMC(FIXTURE_10_12);
   assert.deepEqual(
     smc10.bias.components.map(c => c.max),
@@ -308,7 +308,7 @@ test('HTF スコア反映: 配点総枠(35/30/25/10)を維持したまま完成�
   assert.equal(smc10.mtf.htfAdjustment.baseScore, -6);
   assert.equal(smc10.mtf.htfAdjustment.delta, 2);
   assert.equal(smc10.bias.components[3].score, -4);
-  assert.equal(smc10.bias.score, -64);
+  assert.equal(smc10.bias.score, -56);
 
   // 2) FIXTURE_10_12 の上下鏡像 (中心 60,000円: M=120000) で HTF 枠・補正・総合スコアが完全符号反転すること
   const M = 120000;
@@ -323,22 +323,22 @@ test('HTF スコア反映: 配点総枠(35/30/25/10)を維持したまま完成�
   assert.equal(smc10Mir.mtf.htfAdjustment.baseScore, 6);
   assert.equal(smc10Mir.mtf.htfAdjustment.delta, -2);
   assert.equal(smc10Mir.bias.components[3].score, 4);
-  assert.equal(smc10Mir.bias.score, 64);
+  assert.equal(smc10Mir.bias.score, 56);
 
   // 3) 本番長期データ (最終確定 2026-12-07): 進行中月(2026-12)・進行中週(2026-12-07)除外、
-  //    完成週足 Bearish IR 突破 (+2) のみ適用 -> HTF -6 + (+2) = -4, 総合 -69
+  //    完成週足 Bearish IR 突破 (+2) のみ適用 -> HTF -6 + (+2) = -4, 総合 -61 (Phase 3E CE-D-V1で吸引-8廃止)
   const smcProd = analyzeSMC(PROD_DATA);
   assert.equal(smcProd.mtf.htfAdjustment.baseScore, -6);
   assert.equal(smcProd.mtf.htfAdjustment.delta, 2);
   assert.equal(smcProd.bias.components[3].score, -4);
-  assert.equal(smcProd.bias.score, -69);
+  assert.equal(smcProd.bias.score, -61);
 
-  // 3-b) 同長期データを 2026-12-04 まででカットした場合は従来の 12-04 アンカー (-71) と完全一致
+  // 3-b) 同長期データを 2026-12-04 まででカットした場合は Phase 3E CE-D-V1 の 12-04 アンカー (-63) と完全一致
   const smcProd1204 = analyzeSMC(PROD_DATA.filter(b => b.date <= '2026-12-04'));
   assert.equal(smcProd1204.mtf.htfAdjustment.baseScore, -8);
   assert.equal(smcProd1204.mtf.htfAdjustment.delta, 2);
   assert.equal(smcProd1204.bias.components[3].score, -6);
-  assert.equal(smcProd1204.bias.score, -71);
+  assert.equal(smcProd1204.bias.score, -63);
 
   // 4) evaluateHtfMtfAdjustment の FVG ゾーン内 CE 反発/吸引ルール検証（月足 ±4/±2、週足 ±3/±1）
   const synthMonthly = analyzeTimeframeStructure([

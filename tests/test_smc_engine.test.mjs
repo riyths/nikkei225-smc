@@ -73,8 +73,9 @@ test('既知実データ (2026-11-02〜12-07) のバイアススコアと4枠内
 
   // 2026-12-07(月)は進行中週(incomplete: true)のためHTF判定から除外され、
   // 完成週足5本(11/02〜11/30)の直近Bearish IR(2026-11-16, 57,775.16, 突破済)が +2 反映される:
-  // HTF = base(-6) + delta(+2) = -4、総合 = -30 + -26 + -4 + -4 = -64
-  assert.equal(smc.bias.score, -64);
+  // Phase 3E (CE-D-V1) により日足Bullish FVG(11/30)のCE吸引(-8・1.5%マージン)を廃止し FVG/IR = -18、
+  // HTF = base(-6) + delta(+2) = -4、総合 = -30 + -18 + -4 + -4 = -56
+  assert.equal(smc.bias.score, -56);
   assert.equal(smc.bias.label, 'Strong Bearish');
   assert.equal(smc.bias.program, 'Sell Program 優位');
 
@@ -86,7 +87,8 @@ test('既知実データ (2026-11-02〜12-07) のバイアススコアと4枠内
   assert.equal(cHtf.max, 10);
 
   assert.equal(cLiq.score, -30);
-  assert.equal(cFvgIr.score, -26);
+  assert.equal(cFvgIr.score, -18);
+  assert.equal(cFvgIr.note.includes('吸引中'), false);
   assert.equal(cPd.score, -4);
   assert.equal(cHtf.score, -4);
 });
@@ -259,8 +261,8 @@ test('PART-3: 上下鏡像データで全4枠スコアと総合スコアが完�
   const orig = analyzeSMC(FIXTURE_11_12);
   const mir = analyzeSMC(mirrored);
 
-  assert.equal(orig.bias.score, -64);
-  assert.equal(mir.bias.score, 64);
+  assert.equal(orig.bias.score, -56);
+  assert.equal(mir.bias.score, 56);
   assert.equal(mir.bias.label, 'Strong Bullish');
   assert.equal(mir.bias.program, 'Buy Program 優位');
 
@@ -280,7 +282,7 @@ test('PART-3: 上下鏡像データで全4枠スコアと総合スコアが完�
   assert.equal(mir.activeUnfilledBearFvg.date, '2026-11-30');
 });
 
-test('PART-3: Bullish IR のサポート有効(+18) / 下抜け無効化(-18, HTF -8) と Bearish FVG の CE 吸引(+8)・反落(-12) が対称動作する', () => {
+test('PART-3: Bullish IR のサポート有効(+18) / 下抜け無効化(-18, HTF -8) と Bearish FVG の CE-D-V1 (吸引廃止0・反落-12・全埋め-10) が対称動作する', () => {
   const M = 120000;
   const mirrored = FIXTURE_11_12.map(b => ({
     date: b.date,
@@ -290,13 +292,26 @@ test('PART-3: Bullish IR のサポート有効(+18) / 下抜け無効化(-18, HT
     c: Number((M - b.c).toFixed(2))
   }));
 
-  // 通常: Bullish IR (59,295.88) 上 + Bearish FVG (60,368.11〜61,261.98, CE=60,815.05) の下 -> +18 + +8 = +26
+  // 通常: Bullish IR (59,295.88) 上 + Bearish FVG (60,368.11〜61,261.98, CE=60,815.05) の下(1.5%マージン) -> +18 + 0 = +18 (V1で吸引+8廃止)
   const baseMir = analyzeSMC(mirrored);
-  assert.equal(baseMir.bias.components[1].score, 26);
+  assert.equal(baseMir.bias.components[1].score, 18);
+  assert.equal(baseMir.bias.components[1].note.includes('吸引中'), false);
+
+  // What-If: Bearish FVG ゾーン内の CE 未満 (60,600) でも V1 により吸引(+8)は発火せず +18 + 0 = +18
+  const atBearFvgBelowCe = analyzeSMC(mirrored, 60600, { isSimulating: true });
+  assert.equal(atBearFvgBelowCe.bias.components[1].score, 18);
+  assert.equal(atBearFvgBelowCe.bias.components[1].note.includes('吸引中'), false);
 
   // What-If: Bearish FVG の CE 以上 (61,000) まで上昇 -> Bullish IR有効(+18) + Bearish FVG反落帯(-12) = +6
   const atBearFvgAboveCe = analyzeSMC(mirrored, 61000, { isSimulating: true });
   assert.equal(atBearFvgAboveCe.bias.components[1].score, 6);
+
+  // What-If: Bullish FVG 側でも CE 超ゾーン内 (59,400) は 0 点(-18)、CE 以下 (59,000) は +12(-6) で完全対称
+  const atBullFvgAboveCe = analyzeSMC(FIXTURE_11_12, 59400, { isSimulating: true });
+  assert.equal(atBullFvgAboveCe.bias.components[1].score, -18);
+  assert.equal(atBullFvgAboveCe.bias.components[1].note.includes('吸引中'), false);
+  const atBullFvgBelowCe = analyzeSMC(FIXTURE_11_12, 59000, { isSimulating: true });
+  assert.equal(atBullFvgBelowCe.bias.components[1].score, -6);
 
   // What-If: Bullish IR (59,295.88) を下抜け (59,000) -> FVG/IR -18, HTF = base(-8) + 完成週足Bullish IR下抜け(-2) = -10
   const breakBullIr = analyzeSMC(mirrored, 59000, { isSimulating: true });
