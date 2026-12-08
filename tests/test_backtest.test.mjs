@@ -109,11 +109,12 @@ test('厳密判定単体テスト: 合成データで Bearish 成立（IR反応�
   assert.equal(resBull.bullish.principles.pd.zone, 'Discount');
 });
 
-test('厳密判定単体テスト: 未埋め FVG ゾーン内滞在による Bearish / Bullish 成立と全埋め後の不成立', () => {
+test('厳密判定単体テスト: 未埋め FVG ゾーン内滞在のみ（有効 IR なし）では Bearish / Bullish とも原則2が不成立になること', () => {
   // 前月 2026-01: 40,000 〜 50,000 (Eq=45,000)
   // 02-02.l=48,000 > 02-04.h=47,000 → Bearish FVG (47,000〜48,000) 形成（02-04で確定）
-  // ※02-03.l=46,400 とすることで 02-04.c(46,500) は IR を形成せず、純粋に FVG のみ検証する
+  // ※02-03.l=46,400 とすることで 02-04.c(46,500) は IR を形成せず、FVG 滞在のみの状態を作る
   // 02-05: h=47,600 (> pdHigh 47,000 かつ FVG ゾーン 47,000〜48,000 内に滞在・未全埋め), c=46,800 (< 47,000, P/D=68%)
+  // Phase 3 改訂により原則2は有効 IR へのタッチ反応のみとなるため、原則1・3が成立しても原則2は不成立
   const fvgBearBars = [
     { date: '2026-01-20', o: 42000, h: 50000, l: 40000, c: 46000 },
     { date: '2026-02-02', o: 48500, h: 48800, l: 48000, c: 48100 },
@@ -122,24 +123,25 @@ test('厳密判定単体テスト: 未埋め FVG ゾーン内滞在による Bea
     { date: '2026-02-05', o: 46600, h: 47600, l: 46500, c: 46800 }
   ];
   const resBear = evaluateConfluenceStrict(fvgBearBars);
-  assert.equal(resBear.bearish.ok, true);
-  assert.equal(resBear.bearish.principles.fvgIr.kind, 'Bearish FVG');
-  assert.deepEqual(resBear.bearish.principles.fvgIr.zone, { bottom: 47000, top: 48000 });
-  assert.equal(resBear.bearish.principles.fvgIr.touchDate, '2026-02-05');
+  assert.equal(resBear.bearish.principles.liquidity.ok, true);
+  assert.equal(resBear.bearish.principles.fvgIr.ok, false);
+  assert.equal(resBear.bearish.principles.fvgIr.kind, null);
+  assert.equal(resBear.bearish.principles.fvgIr.zone, null);
+  assert.equal(resBear.bearish.principles.fvgIr.reason.includes('FVG'), false);
+  assert.equal(resBear.bearish.principles.pd.ok, true);
+  assert.equal(resBear.bearish.metCount, 2);
+  assert.equal(resBear.bearish.ok, false);
 
-  // 鏡像で未埋め Bullish FVG が成立すること
+  // 鏡像（未埋め Bullish FVG 滞在のみ・有効 Bullish IR なし）でも原則2が不成立であること
   const resBull = evaluateConfluenceStrict(mirrorBars(fvgBearBars, 90000));
-  assert.equal(resBull.bullish.ok, true);
-  assert.equal(resBull.bullish.principles.fvgIr.kind, 'Bullish FVG');
-  assert.deepEqual(resBull.bullish.principles.fvgIr.zone, { bottom: 42000, top: 43000 });
-
-  // 02-05 の高値が 48,100 で Bearish FVG 上限 (48,000) を完全に突き抜け全埋めした場合は 原則2 不成立
-  const fullyFilled = fvgBearBars.map((b, idx) =>
-    idx === 4 ? { ...b, h: 48100, c: 46800 } : b
-  );
-  const resFilled = evaluateConfluenceStrict(fullyFilled);
-  assert.equal(resFilled.bearish.principles.fvgIr.ok, false);
-  assert.equal(resFilled.bearish.ok, false);
+  assert.equal(resBull.bullish.principles.liquidity.ok, true);
+  assert.equal(resBull.bullish.principles.fvgIr.ok, false);
+  assert.equal(resBull.bullish.principles.fvgIr.kind, null);
+  assert.equal(resBull.bullish.principles.fvgIr.zone, null);
+  assert.equal(resBull.bullish.principles.fvgIr.reason.includes('FVG'), false);
+  assert.equal(resBull.bullish.principles.pd.ok, true);
+  assert.equal(resBull.bullish.metCount, 2);
+  assert.equal(resBull.bullish.ok, false);
 });
 
 test('厳密判定単体テスト: 1原則欠け（原則1欠け・原則2欠け・原則3欠け/旧45%閾値廃止）および provisional 除外', () => {
@@ -358,6 +360,8 @@ test('本番データ (nikkei225.json) での厳密判定置き換え・スコ�
   const smc = analyzeSMC(PROD_DATA);
 
   // 旧 confluences は廃止され、厳密判定 confluenceStrict に置き換わっていること
+  // 2026-12-07: Bearish は原則1(BSL)・原則2(Bearish IR 60,704.12)の 2/3、
+  // Bullish は FVG滞在除外により原則3(Discount)のみの 1/3 となる
   assert.equal('confluences' in smc, false);
   assert.ok(smc.confluenceStrict);
   assert.equal(smc.confluenceStrict.date, '2026-12-07');
@@ -365,11 +369,13 @@ test('本番データ (nikkei225.json) での厳密判定置き換え・スコ�
   assert.equal(smc.confluenceStrict.bearish.metCount, 2);
   assert.equal(smc.confluenceStrict.bearish.principles.liquidity.ok, true);
   assert.equal(smc.confluenceStrict.bearish.principles.fvgIr.ok, true);
+  assert.equal(smc.confluenceStrict.bearish.principles.fvgIr.kind, 'Bearish IR');
   assert.equal(smc.confluenceStrict.bearish.principles.pd.ok, false);
   assert.equal(smc.confluenceStrict.bullish.ok, false);
-  assert.equal(smc.confluenceStrict.bullish.metCount, 2);
+  assert.equal(smc.confluenceStrict.bullish.metCount, 1);
   assert.equal(smc.confluenceStrict.bullish.principles.liquidity.ok, false);
-  assert.equal(smc.confluenceStrict.bullish.principles.fvgIr.ok, true);
+  assert.equal(smc.confluenceStrict.bullish.principles.fvgIr.ok, false);
+  assert.equal(smc.confluenceStrict.bullish.principles.fvgIr.kind, null);
   assert.equal(smc.confluenceStrict.bullish.principles.pd.ok, true);
 
   // バイアススコア・配点枠（最新確定 12-07 は -69、12-04 時点スライスは従来どおり -71）
@@ -378,15 +384,24 @@ test('本番データ (nikkei225.json) での厳密判定置き換え・スコ�
   const smc1204 = analyzeSMC(PROD_DATA.filter(b => b.date <= '2026-12-04'));
   assert.equal(smc1204.bias.score, -71);
 
-  // 本番10年 (2441本) フルバックテストの再現性と計算時間（高速化により数秒以内）
+  // 本番10年 (2441本 / 確定足2440本) フルバックテストの再現性（原則2=IRタッチのみ V3 期待値）と計算時間
   const bt = runBacktest(PROD_DATA);
   assert.equal(bt.meta.confirmedCount, 2440);
   assert.equal(bt.meta.hasProvisional, true);
   assert.ok(bt.meta.elapsedMs < 3000, `10年バックテストが3秒以内に完了すること (実測 ${bt.meta.elapsedMs.toFixed(1)}ms)`);
   assert.equal(bt.summary.all.totalSignals, bt.summary.bullish.totalSignals + bt.summary.bearish.totalSignals);
-  assert.equal(bt.summary.all.totalSignals, 592);
-  assert.equal(bt.summary.bullish.totalSignals, 223);
-  assert.equal(bt.summary.bearish.totalSignals, 369);
+  assert.equal(bt.summary.all.totalSignals, 176);
+  assert.equal(bt.summary.bullish.totalSignals, 56);
+  assert.equal(bt.summary.bearish.totalSignals, 120);
+  assert.equal(Number(bt.summary.bearish.horizons[5].hitRatePct.toFixed(1)), 55.0);
+  assert.equal(Number(bt.summary.bearish.horizons[5].avgReturnPct.toFixed(2)), 0.03);
+  assert.equal(Number(bt.summary.bullish.horizons[5].hitRatePct.toFixed(1)), 64.3);
+  assert.equal(Number(bt.summary.bullish.horizons[5].avgReturnPct.toFixed(2)), 0.54);
+  assert.equal(
+    bt.signals.every(s => s.principles.fvgIr.kind === 'Bearish IR' || s.principles.fvgIr.kind === 'Bullish IR'),
+    true,
+    '全成立シグナルの原則2根拠が有効 IR タッチのみであること'
+  );
   assert.equal(bt.latestSignal.date, '2026-11-25');
   assert.equal(bt.latestSignal.direction, 'Bullish');
 
@@ -399,12 +414,12 @@ test('本番データ (nikkei225.json) での厳密判定置き換え・スコ�
       bt.regimeSummary.unclassified.all.totalSignals,
     bt.summary.all.totalSignals
   );
-  assert.equal(bt.regimeSummary.uptrend.bullish.totalSignals, 85);
-  assert.equal(bt.regimeSummary.uptrend.bearish.totalSignals, 271);
-  assert.equal(bt.regimeSummary.downtrend.bullish.totalSignals, 117);
-  assert.equal(bt.regimeSummary.downtrend.bearish.totalSignals, 71);
-  assert.equal(bt.regimeSummary.unclassified.bullish.totalSignals, 21);
-  assert.equal(bt.regimeSummary.unclassified.bearish.totalSignals, 27);
+  assert.equal(bt.regimeSummary.uptrend.bullish.totalSignals, 29);
+  assert.equal(bt.regimeSummary.uptrend.bearish.totalSignals, 88);
+  assert.equal(bt.regimeSummary.downtrend.bullish.totalSignals, 22);
+  assert.equal(bt.regimeSummary.downtrend.bearish.totalSignals, 16);
+  assert.equal(bt.regimeSummary.unclassified.bullish.totalSignals, 5);
+  assert.equal(bt.regimeSummary.unclassified.bearish.totalSignals, 16);
 
   // インクリメンタル最適化と素朴な evaluateConfluenceStrict(slice) の厳密等価性検証（直近500本で全営業日照合）
   const sample500 = PROD_DATA.slice(-500);
@@ -673,38 +688,42 @@ test('UI レンダリング検証 (Node DOM モック): ダッシュボード厳
     state.btFilter = 'all';
     renderAll();
 
-    // ダッシュボード厳密判定表示
+    // ダッシュボード厳密判定表示（原則2は有効IRタッチ反応のみ・FVG滞在根拠を表示しない）
     assert.ok(elements.get('confluenceVerdictBadge').textContent.includes('不成立'));
     assert.ok(elements.get('confluenceLatestSignal').innerHTML.includes('2026-11-25'));
     assert.ok(elements.get('confluenceLatestSignal').innerHTML.includes('Bullish'));
     assert.ok(elements.get('confluenceList').innerHTML.includes('Bearish 厳密判定'));
     assert.ok(elements.get('confluenceList').innerHTML.includes('Bullish 厳密判定'));
+    assert.ok(elements.get('confluenceList').innerHTML.includes('有効Bearish IRへのタッチ反応'));
+    assert.ok(elements.get('confluenceList').innerHTML.includes('有効Bullish IRへのタッチ反応'));
+    assert.equal(elements.get('confluenceList').innerHTML.includes('FVG'), false);
     assert.ok(elements.get('confluenceList').innerHTML.includes('Discount 50%未満・不成立'));
 
     // バックテストタブ表示
     assert.ok(elements.get('btMetaSummary').textContent.includes('確定足 2440本'));
-    assert.ok(elements.get('btKpiRow').innerHTML.includes('592件'));
+    assert.ok(elements.get('btKpiRow').innerHTML.includes('176件'));
     assert.ok(elements.get('btSummaryTableBody').innerHTML.includes('Bullish (買い)'));
     assert.ok(elements.get('btSummaryTableBody').innerHTML.includes('Bearish (売り)'));
-    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('上昇局面 1603日 (356件)'));
-    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('下落局面 638日 (188件)'));
-    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('分類不能 199日 (48件)'));
+    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('上昇局面 1603日 (117件)'));
+    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('下落局面 638日 (38件)'));
+    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('分類不能 199日 (21件)'));
     assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('上昇局面'));
     assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('下落局面'));
     assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('分類不能'));
     assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('基準'));
     assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('超過'));
-    assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('71件'));
-    assert.equal(elements.get('btLogCount').textContent, '592件');
+    assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('16件'));
+    assert.equal(elements.get('btLogCount').textContent, '176件');
     assert.ok(elements.get('btSignalTableBody').innerHTML.includes('2026-11-25'));
+    assert.equal(elements.get('btSignalTableBody').innerHTML.includes('FVG'), false);
     assert.ok(elements.get('btSignalTableBody').innerHTML.includes('>上昇<'));
     assert.ok(elements.get('btSignalTableBody').innerHTML.includes('>下落<'));
     assert.ok(elements.get('btSignalTableBody').innerHTML.includes('>分類不能<'));
 
-    // フィルタを Bullish のみに変更して再描画（キャッシュ利用・223件に絞り込み）
+    // フィルタを Bullish のみに変更して再描画（キャッシュ利用・56件に絞り込み）
     state.btFilter = 'Bullish';
     renderAll();
-    assert.equal(elements.get('btLogCount').textContent, '223件');
+    assert.equal(elements.get('btLogCount').textContent, '56件');
   } finally {
     globalThis.document = prevDocument;
     state.data = prevData;

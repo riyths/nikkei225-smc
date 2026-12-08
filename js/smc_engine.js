@@ -1219,8 +1219,8 @@ function createEmptyStrictDirection(direction) {
       fvgIr: {
         ok: false,
         title: isBear
-          ? '原則2: 有効Bearish IR反応 / 未埋めBearish FVG滞在（直近3営業日以内）'
-          : '原則2: 有効Bullish IR反応 / 未埋めBullish FVG滞在（直近3営業日以内）',
+          ? '原則2: 有効Bearish IRへのタッチ反応（直近3営業日以内）'
+          : '原則2: 有効Bullish IRへのタッチ反応（直近3営業日以内）',
         kind: null,
         level: null,
         zone: null,
@@ -1246,21 +1246,19 @@ function createEmptyStrictDirection(direction) {
 }
 
 /**
- * 「一石三鳥」厳密判定（DECISIONS.md Phase 3 決定準拠）。
+ * 「一石三鳥」厳密判定（DECISIONS.md Phase 3 決定・改訂準拠）。
  * 入力された確定足のみから方向別（Bearish / Bullish）に3原則を機械判定する（先読み一切なし）。
  *
  * Bearish 成立条件:
  *   ① BSL（前日高値 pdHigh / 前週高値 pwHigh / 未消化スイングハイ BSL）のスイープ＋反落確定
  *      （終値がスイープ水準未満、かつ最新確定足まで反落を維持）が直近3営業日以内
- *   ② 有効な Bearish IR（3本目保持・未突破）へのタッチ反応（直近3営業日以内）、
- *      または未埋め Bearish FVG（全埋め未満）ゾーン内に価格が滞在（直近3営業日以内）
+ *   ② 有効な Bearish IR（3本目保持・未突破）へのタッチ反応（直近3営業日以内）
  *   ③ 前月レンジで現在地が Premium 側（50%以上）
  *
  * Bullish 成立条件はその厳密な鏡像:
  *   ① SSL（前日安値 pdLow / 前週安値 pwLow / 未消化スイングロー SSL）のスイープ＋反発確定
  *      （終値がスイープ水準超、かつ最新確定足まで反発を維持）が直近3営業日以内
- *   ② 有効な Bullish IR（3本目保持・未突破）へのタッチ反応（直近3営業日以内）、
- *      または未埋め Bullish FVG（全埋め未満）ゾーン内に価格が滞在（直近3営業日以内）
+ *   ② 有効な Bullish IR（3本目保持・未突破）へのタッチ反応（直近3営業日以内）
  *   ③ 前月レンジで現在地が Discount 側（50%以下）
  */
 export function evaluateConfluenceStrict(rawBars, options = {}) {
@@ -1287,9 +1285,8 @@ export function evaluateConfluenceStrict(rawBars, options = {}) {
   const pdPrice = isSimulating && Number.isFinite(evalPrice) ? evalPrice : confirmedClose;
   const winStart = Math.max(1, n - 3);
 
-  // 確定足のみから Swing / FVG / IR を検出（先読みなし）
+  // 確定足のみから Swing / IR を検出（先読みなし）
   const swings = detectSwings(bars, confirmedClose, { bodyOnly: false, timeframe: 'daily' });
-  const fvgs = detectFvgs(bars, confirmedClose, { isSimulating: false, timeframe: 'daily' });
   const irs = detectImmediateRebalances(bars, confirmedClose, { timeframe: 'daily' });
 
   // ----- 原則1: Liquidity スイープ＋反落/反発確定（直近3営業日以内） -----
@@ -1365,12 +1362,12 @@ export function evaluateConfluenceStrict(rawBars, options = {}) {
       : '直近3営業日以内にSSL（pdLow/pwLow/スイングロー）のスイープ＋反発確定なし'
   };
 
-  // ----- 原則2: 有効な IR へのタッチ反応 OR 未埋め FVG ゾーン内滞在（直近3営業日以内） -----
+  // ----- 原則2: 有効な IR へのタッチ反応（直近3営業日以内・Phase 3 改訂により FVG 滞在は除外） -----
   const p2WinStart = Math.max(0, n - 3);
   let bearFvgIrMatch = null;
   let bullFvgIrMatch = null;
 
-  // 2-A: 有効な IR（3本目保持 && 以後終値で未突破）への直近3営業日以内タッチ反応
+  // 有効な IR（3本目保持 && 以後終値で未突破）への直近3営業日以内タッチ反応
   for (let i = irs.length - 1; i >= 0; i--) {
     const r = irs[i];
     const testIdx = r.idx + 1;
@@ -1429,54 +1426,9 @@ export function evaluateConfluenceStrict(rawBars, options = {}) {
     if (bearFvgIrMatch && bullFvgIrMatch) break;
   }
 
-  // 2-B: 未埋め FVG（全埋め未満）ゾーン内への直近3営業日以内滞在
-  if (!bearFvgIrMatch) {
-    for (let i = fvgs.length - 1; i >= 0; i--) {
-      const f = fvgs[i];
-      if (f.type !== 'Bearish FVG' || f.status === '全埋め') continue;
-      const startCheck = Math.max(f.idx + 2, p2WinStart);
-      for (let k = n - 1; k >= startCheck; k--) {
-        if (bars[k].h >= f.bottom && bars[k].l <= f.top) {
-          bearFvgIrMatch = {
-            kind: 'Bearish FVG',
-            level: f.ce,
-            zone: { bottom: f.bottom, top: f.top },
-            formDate: f.date,
-            touchDate: bars[k].date,
-            reason: `${bars[k].date}に未埋めBearish FVG ${fmtNum(f.bottom)}〜${fmtNum(f.top)} (${f.date}形成)ゾーン内へ滞在`
-          };
-          break;
-        }
-      }
-      if (bearFvgIrMatch) break;
-    }
-  }
-
-  if (!bullFvgIrMatch) {
-    for (let i = fvgs.length - 1; i >= 0; i--) {
-      const f = fvgs[i];
-      if (f.type !== 'Bullish FVG' || f.status === '全埋め') continue;
-      const startCheck = Math.max(f.idx + 2, p2WinStart);
-      for (let k = n - 1; k >= startCheck; k--) {
-        if (bars[k].l <= f.top && bars[k].h >= f.bottom) {
-          bullFvgIrMatch = {
-            kind: 'Bullish FVG',
-            level: f.ce,
-            zone: { bottom: f.bottom, top: f.top },
-            formDate: f.date,
-            touchDate: bars[k].date,
-            reason: `${bars[k].date}に未埋めBullish FVG ${fmtNum(f.bottom)}〜${fmtNum(f.top)} (${f.date}形成)ゾーン内へ滞在`
-          };
-          break;
-        }
-      }
-      if (bullFvgIrMatch) break;
-    }
-  }
-
   const bearFvgIr = {
     ok: Boolean(bearFvgIrMatch),
-    title: '原則2: 有効Bearish IR反応 / 未埋めBearish FVG滞在（直近3営業日以内）',
+    title: '原則2: 有効Bearish IRへのタッチ反応（直近3営業日以内）',
     kind: bearFvgIrMatch?.kind || null,
     level: bearFvgIrMatch?.level ?? null,
     zone: bearFvgIrMatch?.zone || null,
@@ -1484,12 +1436,12 @@ export function evaluateConfluenceStrict(rawBars, options = {}) {
     touchDate: bearFvgIrMatch?.touchDate || null,
     reason: bearFvgIrMatch
       ? bearFvgIrMatch.reason
-      : '直近3営業日以内に有効なBearish IR反応または未埋めBearish FVGゾーン内滞在なし'
+      : '直近3営業日以内に有効なBearish IRへのタッチ反応なし'
   };
 
   const bullFvgIr = {
     ok: Boolean(bullFvgIrMatch),
-    title: '原則2: 有効Bullish IR反応 / 未埋めBullish FVG滞在（直近3営業日以内）',
+    title: '原則2: 有効Bullish IRへのタッチ反応（直近3営業日以内）',
     kind: bullFvgIrMatch?.kind || null,
     level: bullFvgIrMatch?.level ?? null,
     zone: bullFvgIrMatch?.zone || null,
@@ -1497,7 +1449,7 @@ export function evaluateConfluenceStrict(rawBars, options = {}) {
     touchDate: bullFvgIrMatch?.touchDate || null,
     reason: bullFvgIrMatch
       ? bullFvgIrMatch.reason
-      : '直近3営業日以内に有効なBullish IR反応または未埋めBullish FVGゾーン内滞在なし'
+      : '直近3営業日以内に有効なBullish IRへのタッチ反応なし'
   };
 
   // ----- 原則3: 前月レンジ Premium (50%以上) / Discount (50%以下) -----
@@ -1655,8 +1607,8 @@ function getPrevCalendarMonthUpTo(bars, endIdx) {
  * 確定足配列の全時点 t = 0..n-1 について、evaluateConfluenceStrict(confirmed.slice(0, t + 1)) と
  * 数学的に厳密等価な判定をインクリメンタル状態更新で実行する（先読みなし・O(N^3) -> 実質 O(N)）。
  *
- * - 未スイープ Swing(BSL/SSL)、未突破の held IR、未全埋め FVG のみ増分維持する。
- *   いずれも一度スイープ／突破／全埋めになると以降の全時点で二度と復活しない単調性を利用するため、
+ * - 未スイープ Swing(BSL/SSL)、未突破の held IR のみ増分維持する。
+ *   いずれも一度スイープ／突破になると以降の全時点で二度と復活しない単調性を利用するため、
  *   分析窓の切り捨て等は一切行わず evaluateConfluenceStrict と 100% 同一の結果を返す。
  * - 成立日のみコールバック onSignal(t, strictResult) を呼び出す。
  */
@@ -1673,8 +1625,6 @@ export function scanConfluenceStrictIncremental(confirmedBars, onSignal) {
   let unsweptSsls = [];
   let activeBearIrs = [];
   let activeBullIrs = [];
-  let activeBearFvgs = [];
-  let activeBullFvgs = [];
 
   for (let t = 0; t < total; t++) {
     const bt = bars[t];
@@ -1729,31 +1679,9 @@ export function scanConfluenceStrictIncremental(confirmedBars, onSignal) {
       activeBullIrs = nextBullIrs;
     }
 
-    // 3) 既存未全埋め FVG の埋め率更新 (j = t >= i + 2; 全埋め>=99.5%は以後永久に全埋め)
-    if (activeBullFvgs.length > 0) {
-      const nextBullFvgs = [];
-      for (let i = 0; i < activeBullFvgs.length; i++) {
-        const f = activeBullFvgs[i];
-        if (bt.l < f.minTouch) f.minTouch = bt.l;
-        const fillPct = clamp(((f.top - f.minTouch) / (f.top - f.bottom)) * 100, 0, 100);
-        if (fillPct < 99.5) nextBullFvgs.push(f);
-      }
-      activeBullFvgs = nextBullFvgs;
-    }
-    if (activeBearFvgs.length > 0) {
-      const nextBearFvgs = [];
-      for (let i = 0; i < activeBearFvgs.length; i++) {
-        const f = activeBearFvgs[i];
-        if (bt.h > f.maxTouch) f.maxTouch = bt.h;
-        const fillPct = clamp(((f.maxTouch - f.bottom) / (f.top - f.bottom)) * 100, 0, 100);
-        if (fillPct < 99.5) nextBearFvgs.push(f);
-      }
-      activeBearFvgs = nextBearFvgs;
-    }
-
     if (t < 2) continue;
 
-    // 4) 時点 t で新たに確定した 3本足 Swing / FVG / IR を追加
+    // 3) 時点 t で新たに確定した 3本足 Swing / IR を追加
     const bPrev2 = bars[t - 2];
     const bPrev1 = bars[t - 1];
 
@@ -1763,32 +1691,6 @@ export function scanConfluenceStrictIncremental(confirmedBars, onSignal) {
     }
     if (bPrev1.l < bPrev2.l && bPrev1.l < bt.l) {
       unsweptSsls.push({ idx: t - 1, date: bPrev1.date, price: bPrev1.l });
-    }
-
-    // 新規 FVG (中央足 idx = t - 1)
-    if (bPrev2.h < bt.l) {
-      const bottom = bPrev2.h;
-      const top = bt.l;
-      activeBullFvgs.push({
-        idx: t - 1,
-        date: bPrev1.date,
-        bottom,
-        top,
-        ce: (top + bottom) / 2,
-        minTouch: top
-      });
-    }
-    if (bPrev2.l > bt.h) {
-      const top = bPrev2.l;
-      const bottom = bt.h;
-      activeBearFvgs.push({
-        idx: t - 1,
-        date: bPrev1.date,
-        bottom,
-        top,
-        ce: (top + bottom) / 2,
-        maxTouch: bottom
-      });
     }
 
     // 新規 IR (i = t - 2, 中央足 idx = t - 1, 検証足 testIdx = t)
@@ -1893,26 +1795,6 @@ export function scanConfluenceStrictIncremental(confirmedBars, onSignal) {
         }
         if (bearFvgIrMatch) break;
       }
-      if (!bearFvgIrMatch) {
-        for (let i = activeBearFvgs.length - 1; i >= 0; i--) {
-          const f = activeBearFvgs[i];
-          const startCheck = Math.max(f.idx + 2, p2WinStart);
-          for (let k = n - 1; k >= startCheck; k--) {
-            if (bars[k].h >= f.bottom && bars[k].l <= f.top) {
-              bearFvgIrMatch = {
-                kind: 'Bearish FVG',
-                level: f.ce,
-                zone: { bottom: f.bottom, top: f.top },
-                formDate: f.date,
-                touchDate: bars[k].date,
-                reason: `${bars[k].date}に未埋めBearish FVG ${fmtNum(f.bottom)}〜${fmtNum(f.top)} (${f.date}形成)ゾーン内へ滞在`
-              };
-              break;
-            }
-          }
-          if (bearFvgIrMatch) break;
-        }
-      }
     }
 
     let bullFvgIrMatch = null;
@@ -1934,26 +1816,6 @@ export function scanConfluenceStrictIncremental(confirmedBars, onSignal) {
           }
         }
         if (bullFvgIrMatch) break;
-      }
-      if (!bullFvgIrMatch) {
-        for (let i = activeBullFvgs.length - 1; i >= 0; i--) {
-          const f = activeBullFvgs[i];
-          const startCheck = Math.max(f.idx + 2, p2WinStart);
-          for (let k = n - 1; k >= startCheck; k--) {
-            if (bars[k].l <= f.top && bars[k].h >= f.bottom) {
-              bullFvgIrMatch = {
-                kind: 'Bullish FVG',
-                level: f.ce,
-                zone: { bottom: f.bottom, top: f.top },
-                formDate: f.date,
-                touchDate: bars[k].date,
-                reason: `${bars[k].date}に未埋めBullish FVG ${fmtNum(f.bottom)}〜${fmtNum(f.top)} (${f.date}形成)ゾーン内へ滞在`
-              };
-              break;
-            }
-          }
-          if (bullFvgIrMatch) break;
-        }
       }
     }
 
@@ -1983,7 +1845,7 @@ export function scanConfluenceStrictIncremental(confirmedBars, onSignal) {
           },
           fvgIr: {
             ok: true,
-            title: '原則2: 有効Bullish IR反応 / 未埋めBullish FVG滞在（直近3営業日以内）',
+            title: '原則2: 有効Bullish IRへのタッチ反応（直近3営業日以内）',
             kind: bullFvgIrMatch.kind,
             level: bullFvgIrMatch.level,
             zone: bullFvgIrMatch.zone,
@@ -2022,7 +1884,7 @@ export function scanConfluenceStrictIncremental(confirmedBars, onSignal) {
           },
           fvgIr: {
             ok: true,
-            title: '原則2: 有効Bearish IR反応 / 未埋めBearish FVG滞在（直近3営業日以内）',
+            title: '原則2: 有効Bearish IRへのタッチ反応（直近3営業日以内）',
             kind: bearFvgIrMatch.kind,
             level: bearFvgIrMatch.level,
             zone: bearFvgIrMatch.zone,
