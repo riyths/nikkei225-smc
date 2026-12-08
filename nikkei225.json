@@ -1,6 +1,6 @@
 {
   "symbol": "^N225",
-  "updated_at": "2026-12-08 10:38 JST",
+  "updated_at": "2026-12-08 10:58 JST",
   "source": "Yahoo Finance (^N225)",
   "data": [
     {
@@ -3501,7 +3501,7 @@
       "o": 59080.78,
       "h": 59189.04,
       "l": 58608.7,
-      "c": 58896.6,
+      "c": 59007.88,
       "provisional": true
     }
   ]

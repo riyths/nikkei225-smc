@@ -71,7 +71,10 @@ test('既知実データ (2026-11-02〜12-07) の主要 SMC アンカー検出',
 test('既知実データ (2026-11-02〜12-07) のバイアススコアと4枠内訳（現行アンカー）', () => {
   const smc = analyzeSMC(FIXTURE_11_12);
 
-  assert.equal(smc.bias.score, -66);
+  // 2026-12-07(月)は進行中週(incomplete: true)のためHTF判定から除外され、
+  // 完成週足5本(11/02〜11/30)の直近Bearish IR(2026-11-16, 57,775.16, 突破済)が +2 反映される:
+  // HTF = base(-6) + delta(+2) = -4、総合 = -30 + -26 + -4 + -4 = -64
+  assert.equal(smc.bias.score, -64);
   assert.equal(smc.bias.label, 'Strong Bearish');
   assert.equal(smc.bias.program, 'Sell Program 優位');
 
@@ -85,7 +88,7 @@ test('既知実データ (2026-11-02〜12-07) のバイアススコアと4枠内
   assert.equal(cLiq.score, -30);
   assert.equal(cFvgIr.score, -26);
   assert.equal(cPd.score, -4);
-  assert.equal(cHtf.score, -6);
+  assert.equal(cHtf.score, -4);
 });
 
 test('OPEN-3: provisional バーは SMC 検出から除外され、確定足のみの結果と一致する', () => {
@@ -256,8 +259,8 @@ test('PART-3: 上下鏡像データで全4枠スコアと総合スコアが完�
   const orig = analyzeSMC(FIXTURE_11_12);
   const mir = analyzeSMC(mirrored);
 
-  assert.equal(orig.bias.score, -66);
-  assert.equal(mir.bias.score, 66);
+  assert.equal(orig.bias.score, -64);
+  assert.equal(mir.bias.score, 64);
   assert.equal(mir.bias.label, 'Strong Bullish');
   assert.equal(mir.bias.program, 'Buy Program 優位');
 
@@ -295,10 +298,10 @@ test('PART-3: Bullish IR のサポート有効(+18) / 下抜け無効化(-18, HT
   const atBearFvgAboveCe = analyzeSMC(mirrored, 61000, { isSimulating: true });
   assert.equal(atBearFvgAboveCe.bias.components[1].score, 6);
 
-  // What-If: Bullish IR (59,295.88) を下抜け (59,000) -> FVG/IR -18, HTF -8
+  // What-If: Bullish IR (59,295.88) を下抜け (59,000) -> FVG/IR -18, HTF = base(-8) + 完成週足Bullish IR下抜け(-2) = -10
   const breakBullIr = analyzeSMC(mirrored, 59000, { isSimulating: true });
   assert.equal(breakBullIr.bias.components[1].score, -18);
-  assert.equal(breakBullIr.bias.components[3].score, -8);
+  assert.equal(breakBullIr.bias.components[3].score, -10);
 });
 
 test('PART-3: チャート Key Levels は pd/pw/pm 全6水準を動的に描画対象とし同値水準・EQH/EQL を自動統合する', () => {

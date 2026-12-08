@@ -1,61 +1,21 @@
 import { fmtNum, clamp } from './utils.js';
+import {
+  filterConfirmedBars,
+  filterCompletedBars,
+  parseIsoDateUtc,
+  getCalendarWeekStart,
+  getPreviousYearMonth,
+  buildMultiTimeframeBars
+} from './mtf.js';
 
-/**
- * 場中未確定バー（provisional: true）を除外した確定足配列と元インデックス配列を返す（OPEN-3 決定）。
- */
-export function filterConfirmedBars(rawBars) {
-  const confirmed = [];
-  const origIndices = [];
-  let hasProvisional = false;
-  for (let i = 0; i < (rawBars || []).length; i++) {
-    const bar = rawBars[i];
-    if (bar && bar.provisional) {
-      hasProvisional = true;
-      continue;
-    }
-    if (bar) {
-      confirmed.push(bar);
-      origIndices.push(i);
-    }
-  }
-  return { confirmed, origIndices, hasProvisional };
-}
-
-/**
- * YYYY-MM-DD を UTC 00:00 の Date にパースする。
- */
-export function parseIsoDateUtc(dateStr) {
-  const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!m) return null;
-  return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-}
-
-/**
- * 指定日が属する暦週（月曜起点）の月曜日 YYYY-MM-DD を返す。
- */
-export function getCalendarWeekStart(dateStr) {
-  const d = parseIsoDateUtc(dateStr);
-  if (!d) return null;
-  const dow = d.getUTCDay(); // 0=Sun, 1=Mon, ..., 6=Sat
-  const offsetToMon = (dow + 6) % 7;
-  const mon = new Date(d.getTime() - offsetToMon * 86400000);
-  return mon.toISOString().slice(0, 10);
-}
-
-/**
- * 指定 YYYY-MM の前暦月 YYYY-MM を返す。
- */
-export function getPreviousYearMonth(ym) {
-  const m = String(ym || '').match(/^(\d{4})-(\d{2})$/);
-  if (!m) return null;
-  let y = Number(m[1]);
-  let mo = Number(m[2]) - 1;
-  if (mo === 0) {
-    y -= 1;
-    mo = 12;
-  }
-  return `${String(y).padStart(4, '0')}-${String(mo).padStart(2, '0')}`;
-}
+// 既存テスト・呼び出し元の互換性維持のため日付・確定足ユーティリティを再エクスポート
+export {
+  filterConfirmedBars,
+  filterCompletedBars,
+  parseIsoDateUtc,
+  getCalendarWeekStart,
+  getPreviousYearMonth
+};
 
 /**
  * 最新確定足の日付を基準に、前暦週（月〜金）と前暦月のバー群および当週・当月バー群を抽出する（PART-2）。
@@ -135,36 +95,25 @@ export function selectCalendarPrevPeriods(bars) {
   };
 }
 
-// ==================== SMC ANALYSIS ENGINE (YUKI.WORLD ICT COMPLIANT) ====================
-export function analyzeSMC(rawBars, evalPrice, options = {}) {
+// ==================== GENERALIZED 3-CANDLE SMC PRIMITIVES (日足/週足/月足 共通) ====================
+
+/**
+ * 厳密3本足 Swing High (BSL) & Swing Low (SSL) を検出する（任意時間足対応）。
+ */
+export function detectSwings(bars, evalPrice, options = {}) {
   const {
     bodyOnly = false,
-    pdAnchor = 'monthly',
-    isSimulating = false
+    origIndices = null,
+    timeframe = 'daily'
   } = options;
+  const n = (bars || []).length;
+  if (n < 3) return [];
 
-  // OPEN-3 決定: SMC 構造検出は確定足のみを対象にする（provisional バーは入力から除外）
-  const { confirmed: bars, origIndices, hasProvisional } = filterConfirmedBars(rawBars);
-  const n = bars.length;
-
-  if (n < 3) {
-    return {
-      swings: [], fvgs: [], irs: [], eqPools: [], keyLevels: {},
-      pdRanges: {}, activePd: null, bias: { score: 0, label: 'Neutral', program: '観察モード', components: [] },
-      dol: null, scenarios: {}, confluences: [],
-      curPrice: Number.isFinite(evalPrice) ? evalPrice : (bars[n - 1]?.c ?? 0),
-      recentBearIr: null, activeUnfilledBullFvg: null,
-      confirmedCount: n, hasProvisional, latestConfirmedDate: bars[n - 1]?.date || ''
-    };
-  }
-
-  const last = bars[n - 1];
-  const prev = bars[n - 2];
-  const curPrice = Number.isFinite(evalPrice) ? evalPrice : last.c;
-
-  // 1. Strict 3-Candle Swing High (BSL) & Swing Low (SSL)
+  const curPrice = Number.isFinite(evalPrice) ? evalPrice : bars[n - 1].c;
   const swings = [];
+
   for (let i = 1; i < n - 1; i++) {
+    const mappedIdx = origIndices ? origIndices[i] : i;
     const hi = bodyOnly ? Math.max(bars[i].o, bars[i].c) : bars[i].h;
     const hiL = bodyOnly ? Math.max(bars[i - 1].o, bars[i - 1].c) : bars[i - 1].h;
     const hiR = bodyOnly ? Math.max(bars[i + 1].o, bars[i + 1].c) : bars[i + 1].h;
@@ -184,7 +133,17 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
         sweepDepth = Math.max(sweepDepth, curPrice - hi);
       }
       const isShallow = swept && (sweepDepth / hi) < 0.0025;
-      swings.push({ type: 'BSL', idx: origIndices[i], date: bars[i].date, price: hi, swept, sweepIdx, sweepDepth, isShallow });
+      swings.push({
+        type: 'BSL',
+        timeframe,
+        idx: mappedIdx,
+        date: bars[i].date,
+        price: hi,
+        swept,
+        sweepIdx,
+        sweepDepth,
+        isShallow
+      });
     }
 
     const lo = bodyOnly ? Math.min(bars[i].o, bars[i].c) : bars[i].l;
@@ -206,13 +165,28 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
         sweepDepth = Math.max(sweepDepth, lo - curPrice);
       }
       const isShallow = swept && (sweepDepth / lo) < 0.0025;
-      swings.push({ type: 'SSL', idx: origIndices[i], date: bars[i].date, price: lo, swept, sweepIdx, sweepDepth, isShallow });
+      swings.push({
+        type: 'SSL',
+        timeframe,
+        idx: mappedIdx,
+        date: bars[i].date,
+        price: lo,
+        swept,
+        sweepIdx,
+        sweepDepth,
+        isShallow
+      });
     }
   }
+  return swings;
+}
 
-  // 2. Equal High (EQH) & Equal Low (EQL) Detection (within 0.25% tolerance)
+/**
+ * Equal High (EQH) / Equal Low (EQL) を検出する（許容誤差 0.25%）。
+ */
+export function detectEqualPools(swings) {
   const eqPools = [];
-  const bsls = swings.filter(s => s.type === 'BSL');
+  const bsls = (swings || []).filter(s => s.type === 'BSL');
   for (let i = 0; i < bsls.length; i++) {
     for (let j = i + 1; j < bsls.length; j++) {
       const diff = Math.abs(bsls[i].price - bsls[j].price);
@@ -228,7 +202,7 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
       }
     }
   }
-  const ssls = swings.filter(s => s.type === 'SSL');
+  const ssls = (swings || []).filter(s => s.type === 'SSL');
   for (let i = 0; i < ssls.length; i++) {
     for (let j = i + 1; j < ssls.length; j++) {
       const diff = Math.abs(ssls[i].price - ssls[j].price);
@@ -244,6 +218,396 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
       }
     }
   }
+  return eqPools;
+}
+
+/**
+ * 3本足 Fair Value Gap (FVG) & CE 50%・埋め率を検出する（任意時間足対応）。
+ */
+export function detectFvgs(bars, evalPrice, options = {}) {
+  const {
+    isSimulating = false,
+    origIndices = null,
+    timeframe = 'daily'
+  } = options;
+  const n = (bars || []).length;
+  if (n < 3) return [];
+
+  const curPrice = Number.isFinite(evalPrice) ? evalPrice : bars[n - 1].c;
+  const fvgs = [];
+
+  for (let i = 1; i < n - 1; i++) {
+    const mappedIdx = origIndices ? origIndices[i] : i;
+    const startDate = bars[i - 1].startDate || bars[i - 1].date;
+    const endDate = bars[i].endDate || bars[i].date;
+    const confirmDate = bars[i + 1].date;
+
+    // Bullish FVG (BISI): bar[i-1].h < bar[i+1].l
+    if (bars[i - 1].h < bars[i + 1].l) {
+      const bottom = bars[i - 1].h;
+      const top = bars[i + 1].l;
+      const ce = (top + bottom) / 2;
+      let minTouch = top;
+      for (let j = i + 2; j < n; j++) {
+        minTouch = Math.min(minTouch, bars[j].l);
+      }
+      if (isSimulating) minTouch = Math.min(minTouch, curPrice);
+      const fillPct = clamp(((top - minTouch) / (top - bottom)) * 100, 0, 100);
+      const status = fillPct >= 99.5 ? '全埋め' : (fillPct > 0 ? '一部埋め' : '未埋め');
+      fvgs.push({
+        type: 'Bullish FVG',
+        timeframe,
+        idx: mappedIdx,
+        date: bars[i].date,
+        startDate,
+        endDate,
+        confirmDate,
+        top,
+        bottom,
+        ce,
+        fillPct,
+        status
+      });
+    }
+    // Bearish FVG (SIBI): bar[i-1].l > bar[i+1].h
+    if (bars[i - 1].l > bars[i + 1].h) {
+      const top = bars[i - 1].l;
+      const bottom = bars[i + 1].h;
+      const ce = (top + bottom) / 2;
+      let maxTouch = bottom;
+      for (let j = i + 2; j < n; j++) {
+        maxTouch = Math.max(maxTouch, bars[j].h);
+      }
+      if (isSimulating) maxTouch = Math.max(maxTouch, curPrice);
+      const fillPct = clamp(((maxTouch - bottom) / (top - bottom)) * 100, 0, 100);
+      const status = fillPct >= 99.5 ? '全埋め' : (fillPct > 0 ? '一部埋め' : '未埋め');
+      fvgs.push({
+        type: 'Bearish FVG',
+        timeframe,
+        idx: mappedIdx,
+        date: bars[i].date,
+        startDate,
+        endDate,
+        confirmDate,
+        top,
+        bottom,
+        ce,
+        fillPct,
+        status
+      });
+    }
+  }
+  return fvgs;
+}
+
+/**
+ * 厳密3本足 Immediate Rebalance (IR) を検出する（任意時間足対応）。
+ */
+export function detectImmediateRebalances(bars, evalPrice, options = {}) {
+  const {
+    origIndices = null,
+    timeframe = 'daily'
+  } = options;
+  const n = (bars || []).length;
+  if (n < 3) return [];
+
+  const curPrice = Number.isFinite(evalPrice) ? evalPrice : bars[n - 1].c;
+  const irs = [];
+
+  for (let i = 0; i < n - 2; i++) {
+    const mappedIdx = origIndices ? origIndices[i + 1] : (i + 1);
+    const startDate = bars[i].startDate || bars[i].date;
+
+    // Bullish IR: bar[i+1].c > bar[i].h -> bar[i].h acts as support on bar[i+2]
+    if (bars[i + 1].c > bars[i].h) {
+      const line = bars[i].h;
+      const tested = bars[i + 2].l <= line * 1.001;
+      const held = tested && bars[i + 2].c > line;
+      const broken = bars[i + 2].c < line || curPrice < line;
+      irs.push({
+        type: 'Bullish IR',
+        timeframe,
+        idx: mappedIdx,
+        date: bars[i + 1].date,
+        startDate,
+        testDate: bars[i + 2].date,
+        price: line,
+        tested,
+        held,
+        broken,
+        isRecent: i >= n - 4
+      });
+    }
+    // Bearish IR: bar[i+1].c < bar[i].l -> bar[i].l acts as resistance on bar[i+2]
+    if (bars[i + 1].c < bars[i].l) {
+      const line = bars[i].l;
+      const tested = bars[i + 2].h >= line * 0.999;
+      const held = tested && bars[i + 2].c < line;
+      const broken = bars[i + 2].c > line || curPrice > line;
+      irs.push({
+        type: 'Bearish IR',
+        timeframe,
+        idx: mappedIdx,
+        date: bars[i + 1].date,
+        startDate,
+        testDate: bars[i + 2].date,
+        price: line,
+        tested,
+        held,
+        broken,
+        isRecent: i >= n - 4
+      });
+    }
+  }
+  return irs;
+}
+
+/**
+ * 任意時間足（月足 / 週足 / 日足）のバー配列に対して、
+ * 3本足 Swing (BSL/SSL)・EQH/EQL・FVG・Immediate Rebalance を一括検出する（TODO-4）。
+ *
+ * DECISIONS.md Phase 2 追加決定:
+ * 週足・月足（HTF）では進行中（incomplete: true）バーを表示用 bars に残しつつ、
+ * SMC 構造検出（Swing/FVG/IR）の入力からは除外し、完成した期間のみで判定する。
+ */
+export function analyzeTimeframeStructure(bars, evalPrice, options = {}) {
+  const {
+    bodyOnly = false,
+    isSimulating = false,
+    origIndices = null,
+    timeframe = 'daily',
+    excludeIncomplete = (timeframe === 'weekly' || timeframe === 'monthly')
+  } = options;
+  const safeBars = bars || [];
+  let evalBars = safeBars;
+  let evalOrigIndices = origIndices;
+  let hasIncomplete = false;
+  if (excludeIncomplete) {
+    const filtered = filterCompletedBars(safeBars);
+    evalBars = filtered.completed;
+    hasIncomplete = filtered.hasIncomplete;
+    evalOrigIndices = origIndices
+      ? filtered.origIndices.map(idx => origIndices[idx])
+      : filtered.origIndices;
+  }
+
+  const swings = detectSwings(evalBars, evalPrice, { bodyOnly, origIndices: evalOrigIndices, timeframe });
+  const eqPools = detectEqualPools(swings);
+  const fvgs = detectFvgs(evalBars, evalPrice, { isSimulating, origIndices: evalOrigIndices, timeframe });
+  const irs = detectImmediateRebalances(evalBars, evalPrice, { origIndices: evalOrigIndices, timeframe });
+
+  const unfilledFvgs = fvgs.filter(f => f.status !== '全埋め');
+  const activeUnfilledBullFvg = unfilledFvgs.filter(f => f.type === 'Bullish FVG').slice(-1)[0] || null;
+  const activeUnfilledBearFvg = unfilledFvgs.filter(f => f.type === 'Bearish FVG').slice(-1)[0] || null;
+  const recentBearIr = irs.filter(r => r.type === 'Bearish IR' && r.isRecent).slice(-1)[0] || null;
+  const recentBullIr = irs.filter(r => r.type === 'Bullish IR' && r.isRecent).slice(-1)[0] || null;
+
+  return {
+    timeframe,
+    bars: safeBars,
+    completedBars: evalBars,
+    completedCount: evalBars.length,
+    hasIncomplete,
+    swings,
+    eqPools,
+    fvgs,
+    unfilledFvgs,
+    irs,
+    recentBearIr,
+    recentBullIr,
+    activeUnfilledBullFvg,
+    activeUnfilledBearFvg
+  };
+}
+
+/**
+ * 上位足支配（月足 > 週足 > 日足）のスコア補正を算出する（HTF枠 ±10 の内側で適用）。
+ *
+ * 【HTF スコア反映ルール（Bull/Bear 完全対称・総枠 ±10 は不変）】
+ * 1. 月足 IR（直近 isRecent）:
+ *    - Bearish IR がテスト保持・有効 (!broken && held && curPrice <= price) : -4
+ *    - Bearish IR を上抜け無効化 (broken && curPrice > price)              : +3
+ *    - Bullish IR がテスト保持・有効 (!broken && held && curPrice >= price) : +4
+ *    - Bullish IR を下抜け無効化 (broken && curPrice < price)              : -3
+ * 2. 週足 IR（直近 isRecent）:
+ *    - Bearish IR がテスト保持・有効 (!broken && held && curPrice <= price) : -3
+ *    - Bearish IR を上抜け無効化 (broken && curPrice > price)              : +2
+ *    - Bullish IR がテスト保持・有効 (!broken && held && curPrice >= price) : +3
+ *    - Bullish IR を下抜け無効化 (broken && curPrice < price)              : -2
+ * 3. 月足 FVG（未埋め・現在値がゾーン内 bottom <= curPrice <= top）:
+ *    - Bullish FVG 内: CE 以下 (curPrice <= ce) = +4（サポート反発帯） / CE 超 = -2（CE 吸引）
+ *    - Bearish FVG 内: CE 以上 (curPrice >= ce) = -4（レジスタンス反落帯） / CE 未満 = +2（CE 吸引）
+ * 4. 週足 FVG（未埋め・現在値がゾーン内 bottom <= curPrice <= top）:
+ *    - Bullish FVG 内: CE 以下 (curPrice <= ce) = +3（サポート反発帯） / CE 超 = -1（CE 吸引）
+ *    - Bearish FVG 内: CE 以上 (curPrice >= ce) = -3（レジスタンス反落帯） / CE 未満 = +1（CE 吸引）
+ *
+ * ※未テストの IR (!tested && !broken) および現在値がゾーン外の FVG は 0 とし、
+ *   3本目の検証確認や価格到達前の誤発火を防ぐ。
+ */
+export function evaluateHtfMtfAdjustment(weeklyStruct, monthlyStruct, curPrice) {
+  let delta = 0;
+  const notes = [];
+
+  const getIncompleteDateSet = (struct) => {
+    const set = new Set();
+    if (struct && Array.isArray(struct.bars)) {
+      for (const b of struct.bars) {
+        if (b && b.incomplete && b.date) set.add(b.date);
+      }
+    }
+    return set;
+  };
+
+  const isIrIncomplete = (ir, incompleteDates) => Boolean(
+    !ir || ir.incomplete || incompleteDates.has(ir.date) || incompleteDates.has(ir.testDate)
+  );
+
+  const isFvgIncomplete = (fvg, incompleteDates) => Boolean(
+    !fvg || fvg.incomplete || incompleteDates.has(fvg.date) || incompleteDates.has(fvg.confirmDate)
+  );
+
+  const evalIr = (struct, label, heldWeight, brokenWeight) => {
+    if (!struct) return;
+    const incompleteDates = getIncompleteDateSet(struct);
+    const { recentBearIr, recentBullIr } = struct;
+    if (recentBearIr && !isIrIncomplete(recentBearIr, incompleteDates)) {
+      if (!recentBearIr.broken && recentBearIr.held && curPrice <= recentBearIr.price) {
+        delta -= heldWeight;
+        notes.push(`${label}Bearish IR(${fmtNum(recentBearIr.price)})がレジスタンスとして有効(${-heldWeight})。`);
+      } else if (recentBearIr.broken && curPrice > recentBearIr.price) {
+        delta += brokenWeight;
+        notes.push(`${label}Bearish IR(${fmtNum(recentBearIr.price)})を上抜け無効化(+${brokenWeight})。`);
+      }
+    }
+    if (recentBullIr && !isIrIncomplete(recentBullIr, incompleteDates)) {
+      if (!recentBullIr.broken && recentBullIr.held && curPrice >= recentBullIr.price) {
+        delta += heldWeight;
+        notes.push(`${label}Bullish IR(${fmtNum(recentBullIr.price)})がサポートとして有効(+${heldWeight})。`);
+      } else if (recentBullIr.broken && curPrice < recentBullIr.price) {
+        delta -= brokenWeight;
+        notes.push(`${label}Bullish IR(${fmtNum(recentBullIr.price)})を下抜け無効化(${-brokenWeight})。`);
+      }
+    }
+  };
+
+  const evalFvgZone = (struct, label, reactWeight, magnetWeight) => {
+    if (!struct || !struct.unfilledFvgs) return;
+    const incompleteDates = getIncompleteDateSet(struct);
+    const validFvgs = struct.unfilledFvgs.filter(f => !isFvgIncomplete(f, incompleteDates));
+    const inBullFvg = validFvgs
+      .filter(f => f.type === 'Bullish FVG' && curPrice >= f.bottom && curPrice <= f.top)
+      .slice(-1)[0] || null;
+    if (inBullFvg) {
+      if (curPrice <= inBullFvg.ce) {
+        delta += reactWeight;
+        notes.push(`${label}Bullish FVG(${fmtNum(inBullFvg.bottom, 0)}〜${fmtNum(inBullFvg.top, 0)})のCE以下サポート反発帯(+${reactWeight})。`);
+      } else {
+        delta -= magnetWeight;
+        notes.push(`${label}Bullish FVG(${fmtNum(inBullFvg.bottom, 0)}〜${fmtNum(inBullFvg.top, 0)})のCE(${fmtNum(inBullFvg.ce, 0)})へ吸引中(${-magnetWeight})。`);
+      }
+    }
+
+    const inBearFvg = validFvgs
+      .filter(f => f.type === 'Bearish FVG' && curPrice >= f.bottom && curPrice <= f.top)
+      .slice(-1)[0] || null;
+    if (inBearFvg) {
+      if (curPrice >= inBearFvg.ce) {
+        delta -= reactWeight;
+        notes.push(`${label}Bearish FVG(${fmtNum(inBearFvg.bottom, 0)}〜${fmtNum(inBearFvg.top, 0)})のCE以上レジスタンス反落帯(${-reactWeight})。`);
+      } else {
+        delta += magnetWeight;
+        notes.push(`${label}Bearish FVG(${fmtNum(inBearFvg.bottom, 0)}〜${fmtNum(inBearFvg.top, 0)})のCE(${fmtNum(inBearFvg.ce, 0)})へ吸引中(+${magnetWeight})。`);
+      }
+    }
+  };
+
+  // 月足（最上位）→ 週足の順で評価
+  evalIr(monthlyStruct, '月足', 4, 3);
+  evalIr(weeklyStruct, '週足', 3, 2);
+  evalFvgZone(monthlyStruct, '月足', 4, 2);
+  evalFvgZone(weeklyStruct, '週足', 3, 1);
+
+  return { delta, notes };
+}
+
+// ==================== SMC ANALYSIS ENGINE (YUKI.WORLD ICT COMPLIANT) ====================
+export function analyzeSMC(rawBars, evalPrice, options = {}) {
+  const {
+    bodyOnly = false,
+    pdAnchor = 'monthly',
+    isSimulating = false
+  } = options;
+
+  // OPEN-3 決定: SMC 構造検出は確定足のみを対象にする（provisional バーは入力から除外）
+  const mtfBars = buildMultiTimeframeBars(rawBars);
+  const { bars, origIndices, hasProvisional } = mtfBars.daily;
+  const n = bars.length;
+
+  if (n < 3) {
+    const fallbackPrice = Number.isFinite(evalPrice) ? evalPrice : (bars[n - 1]?.c ?? 0);
+    const emptyWeekly = {
+      ...analyzeTimeframeStructure(mtfBars.weekly.bars, fallbackPrice, { bodyOnly, isSimulating, timeframe: 'weekly' }),
+      partialCount: mtfBars.weekly.partialCount
+    };
+    const emptyMonthly = {
+      ...analyzeTimeframeStructure(mtfBars.monthly.bars, fallbackPrice, { bodyOnly, isSimulating, timeframe: 'monthly' }),
+      partialCount: mtfBars.monthly.partialCount
+    };
+    return {
+      swings: [], fvgs: [], irs: [], eqPools: [], keyLevels: {},
+      pdRanges: {}, activePd: null, bias: { score: 0, label: 'Neutral', program: '観察モード', components: [] },
+      dol: null, scenarios: {}, confluences: [],
+      curPrice: fallbackPrice,
+      recentBearIr: null, recentBullIr: null, activeUnfilledBullFvg: null, activeUnfilledBearFvg: null,
+      confirmedCount: n, hasProvisional, latestConfirmedDate: bars[n - 1]?.date || '',
+      mtf: {
+        weekly: emptyWeekly,
+        monthly: emptyMonthly,
+        dataQuality: mtfBars.dataQuality,
+        htfAdjustment: { baseScore: 0, delta: 0, finalScore: 0, notes: [] }
+      }
+    };
+  }
+
+  const last = bars[n - 1];
+  const prev = bars[n - 2];
+  const curPrice = Number.isFinite(evalPrice) ? evalPrice : last.c;
+
+  // 1 & 2 & 4 & 5. 日足 3本足 Swing (BSL/SSL), EQH/EQL, FVG, IR（共通プリミティブ使用）
+  const dailyStruct = analyzeTimeframeStructure(bars, curPrice, {
+    bodyOnly,
+    isSimulating,
+    origIndices,
+    timeframe: 'daily'
+  });
+  const {
+    swings,
+    eqPools,
+    fvgs,
+    irs,
+    activeUnfilledBullFvg,
+    activeUnfilledBearFvg,
+    recentBearIr,
+    recentBullIr
+  } = dailyStruct;
+
+  // Phase 2: 週足・月足の上位足 SMC 検出（日足と同一の3本足ロジック）
+  const weeklyStruct = {
+    ...analyzeTimeframeStructure(mtfBars.weekly.bars, curPrice, {
+      bodyOnly,
+      isSimulating,
+      timeframe: 'weekly'
+    }),
+    partialCount: mtfBars.weekly.partialCount
+  };
+  const monthlyStruct = {
+    ...analyzeTimeframeStructure(mtfBars.monthly.bars, curPrice, {
+      bodyOnly,
+      isSimulating,
+      timeframe: 'monthly'
+    }),
+    partialCount: mtfBars.monthly.partialCount
+  };
 
   // 3. Special Key Liquidity: pdHigh/pdLow, pwHigh/pwLow, pmHigh/pmLow (PART-2: 暦週・暦月ベース)
   const pdHigh = prev.h;
@@ -275,92 +639,15 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
     pmLow: { label: 'pmLow (前月安値)', price: pmLow, date: prevMonthYM, barCount: prevMonthBars.length, swept: curMonthMinL < pmLow }
   };
 
-  // 4. Fair Value Gap (FVG) Detection
-  const fvgs = [];
-  for (let i = 1; i < n - 1; i++) {
-    // Bullish FVG (BISI): bar[i-1].h < bar[i+1].l
-    if (bars[i - 1].h < bars[i + 1].l) {
-      const bottom = bars[i - 1].h;
-      const top = bars[i + 1].l;
-      const ce = (top + bottom) / 2;
-      let minTouch = top;
-      for (let j = i + 2; j < n; j++) {
-        minTouch = Math.min(minTouch, bars[j].l);
-      }
-      if (isSimulating) minTouch = Math.min(minTouch, curPrice);
-      const fillPct = clamp(((top - minTouch) / (top - bottom)) * 100, 0, 100);
-      const status = fillPct >= 99.5 ? '全埋め' : (fillPct > 0 ? '一部埋め' : '未埋め');
-      fvgs.push({ type: 'Bullish FVG', idx: origIndices[i], date: bars[i].date, top, bottom, ce, fillPct, status });
-    }
-    // Bearish FVG (SIBI): bar[i-1].l > bar[i+1].h
-    if (bars[i - 1].l > bars[i + 1].h) {
-      const top = bars[i - 1].l;
-      const bottom = bars[i + 1].h;
-      const ce = (top + bottom) / 2;
-      let maxTouch = bottom;
-      for (let j = i + 2; j < n; j++) {
-        maxTouch = Math.max(maxTouch, bars[j].h);
-      }
-      if (isSimulating) maxTouch = Math.max(maxTouch, curPrice);
-      const fillPct = clamp(((maxTouch - bottom) / (top - bottom)) * 100, 0, 100);
-      const status = fillPct >= 99.5 ? '全埋め' : (fillPct > 0 ? '一部埋め' : '未埋め');
-      fvgs.push({ type: 'Bearish FVG', idx: origIndices[i], date: bars[i].date, top, bottom, ce, fillPct, status });
-    }
-  }
-
-  // 5. Immediate Rebalance (IR) Strict 3-Candle Definition
-  const irs = [];
-  for (let i = 0; i < n - 2; i++) {
-    // Bullish IR: bar[i+1].c > bar[i].h -> bar[i].h acts as support on bar[i+2]
-    if (bars[i + 1].c > bars[i].h) {
-      const line = bars[i].h;
-      const tested = bars[i + 2].l <= line * 1.001;
-      const held = tested && bars[i + 2].c > line;
-      const broken = bars[i + 2].c < line || curPrice < line;
-      irs.push({
-        type: 'Bullish IR',
-        idx: origIndices[i + 1],
-        date: bars[i + 1].date,
-        testDate: bars[i + 2].date,
-        price: line,
-        tested,
-        held,
-        broken,
-        isRecent: i >= n - 4
-      });
-    }
-    // Bearish IR: bar[i+1].c < bar[i].l -> bar[i].l acts as resistance on bar[i+2]
-    if (bars[i + 1].c < bars[i].l) {
-      const line = bars[i].l;
-      const tested = bars[i + 2].h >= line * 0.999;
-      const held = tested && bars[i + 2].c < line;
-      const broken = bars[i + 2].c > line || curPrice > line;
-      irs.push({
-        type: 'Bearish IR',
-        idx: origIndices[i + 1],
-        date: bars[i + 1].date,
-        testDate: bars[i + 2].date,
-        price: line,
-        tested,
-        held,
-        broken,
-        isRecent: i >= n - 4
-      });
-    }
-  }
-
   // 6. Premium / Discount & OTE Ranges
-  // Compute 3 anchor legs: monthly (pmHigh->pmLow), swing (lowest recent SSL -> highest recent BSL), weekly (pwHigh->pwLow)
   const calcPd = (name, high, low, directionHint) => {
     const range = Math.max(high - low, 1);
     const eq = (high + low) / 2;
     const pct = ((curPrice - low) / range) * 100; // 100% = High, 0% = Low
     const zone = pct >= 50 ? 'Premium' : 'Discount';
-    // OTE for Short (in Premium): 62%..79% from Low up to High (i.e. 0.62..0.79 retracement of High->Low leg)
     const bearOteLow = low + range * 0.62;
     const bearOteSweet = low + range * 0.705;
     const bearOteHigh = low + range * 0.79;
-    // OTE for Long (in Discount): 21%..38% from Low (i.e. 0.62..0.79 retracement down from High)
     const bullOteHigh = high - range * 0.62;
     const bullOteSweet = high - range * 0.705;
     const bullOteLow = high - range * 0.79;
@@ -404,12 +691,9 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
   const activePd = pdRanges[pdAnchor] || pdRanges.monthly;
 
   // 7. Directional Bias Scoring Engine (-100 to +100)
-  const activeUnfilledBullFvg = fvgs.filter(f => f.type === 'Bullish FVG' && f.status !== '全埋め').slice(-1)[0] || null;
-  const activeUnfilledBearFvg = fvgs.filter(f => f.type === 'Bearish FVG' && f.status !== '全埋め').slice(-1)[0] || null;
-  const recentBearIr = irs.filter(r => r.type === 'Bearish IR' && r.isRecent).slice(-1)[0] || null;
-  const recentBullIr = irs.filter(r => r.type === 'Bullish IR' && r.isRecent).slice(-1)[0] || null;
+  // 配点総枠固定 (DECISIONS.md OPEN-2): Liquidity ±35 / FVG・IR ±30 / P/D ±25 / HTF ±10
 
-  // Component 1: Liquidity Sweep & Magnet (-35 to +35) (PART-3: BSL/SSL・pwHigh/pwLow・pdHigh/pdLow・pmHigh/pmLow を対称評価)
+  // Component 1: Liquidity Sweep & Magnet (-35 to +35)
   let liqScore = 0;
   const liqNotes = [];
   const sweptRecentBslSwing = swings.filter(s => s.type === 'BSL' && s.swept && s.sweepIdx >= n - 3).slice(-1)[0] || null;
@@ -426,7 +710,6 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
     liqNotes.push('直近SSLスイープ後の反発（Buy側へシフト）。');
   }
 
-  // Unswept pwLow / pwHigh magnets & swept stop-hunt reversals
   const distToPwLowPct = curPrice > 0 ? ((curPrice - pwLow) / curPrice) * 100 : 0;
   if (!keyLevels.pwLow.swept && distToPwLowPct > 0 && distToPwLowPct < 2.2) {
     liqScore -= 13;
@@ -445,7 +728,6 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
     liqNotes.push(`pwHigh(${fmtNum(pwHigh)})をスイープ済（上値狩り完了→反落余地）。`);
   }
 
-  // Previous Day Sweep Rebound
   if (keyLevels.pdLow.swept && curPrice > pwLow) {
     liqScore += 5;
     liqNotes.push('pdLowスイープ済。');
@@ -455,7 +737,6 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
     liqNotes.push('pdHighスイープ済。');
   }
 
-  // Previous Day Breakout / Breakdown
   if (curPrice > pdHigh) {
     liqScore += 28;
     liqNotes.push('pdHighを上抜け、上位pwHigh/pmHighへ向かうBuy Program。');
@@ -464,7 +745,6 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
     liqNotes.push('pdLowを下抜け、下位pwLow/pmLowへ向かうSell Program。');
   }
 
-  // Previous Month Breakout / Breakdown
   if (curPrice > pmHigh) {
     liqScore += 25;
     liqNotes.push('前月高値(pmHigh)・EQHを突破。上値探索モード。');
@@ -476,7 +756,7 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
   const liqNote = liqNotes.length ? liqNotes.join(' ') : '主要Liquidity（pd/pw/pm・BSL/SSL）は中立圏で次のスイープ待ち。';
   liqScore = clamp(Math.round(liqScore), -35, 35);
 
-  // Component 2: FVG & Immediate Rebalance (-30 to +30) (PART-3: Bearish/Bullish IR・Bullish/Bearish FVG を対称評価)
+  // Component 2: FVG & Immediate Rebalance (-30 to +30)
   let fvgIrScore = 0;
   const fvgIrNotes = [];
   if (recentBearIr) {
@@ -528,7 +808,7 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
   const fvgIrNote = fvgIrNotes.length ? fvgIrNotes.join(' ') : '直近の主要FVG/IRは均衡済。次の上位足不均衡待ち。';
   fvgIrScore = clamp(Math.round(fvgIrScore), -30, 30);
 
-  // Component 3: Premium / Discount & OTE (-25 to +25) (PART-3: Premium / Discount を完全対称化)
+  // Component 3: Premium / Discount & OTE (-25 to +25)
   let pdScore = 0;
   let pdNote = '';
   const swingPd = pdRanges.swing;
@@ -560,33 +840,39 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
   }
   pdScore = clamp(Math.round(pdScore), -25, 25);
 
-  // Component 4: HTF Structure & Order Flow (-10 to +10) (PART-1/3: Bearish/Bullish IR & 前月均衡で対称判定)
+  // Component 4: HTF Structure & Order Flow (-10 to +10)
+  // 日足ベース構造（従来ロジック）＋ Phase 2 上位足（月足・週足）FVG/IR 支配補正を ±10 枠の内側で統合
   const pmEq = pdRanges.monthly.eq;
-  let htfScore = 0;
-  let htfNote = '';
+  let baseHtfScore = 0;
+  let baseHtfNote = '';
   if (recentBearIr && curPrice >= recentBearIr.price) {
-    htfScore = 8;
-    htfNote = `日足Bearish IR(${fmtNum(recentBearIr.price)})上抜けにより短期MSがBullishへシフト。`;
+    baseHtfScore = 8;
+    baseHtfNote = `日足Bearish IR(${fmtNum(recentBearIr.price)})上抜けにより短期MSがBullishへシフト。`;
   } else if (recentBullIr && curPrice <= recentBullIr.price) {
-    htfScore = -8;
-    htfNote = `日足Bullish IR(${fmtNum(recentBullIr.price)})下抜けにより短期MSがBearishへシフト。`;
+    baseHtfScore = -8;
+    baseHtfNote = `日足Bullish IR(${fmtNum(recentBullIr.price)})下抜けにより短期MSがBearishへシフト。`;
   } else if (curPrice < prev.c && curPrice < pmEq) {
-    htfScore = -6;
-    htfNote = `前月均衡(${fmtNum(pmEq, 0)})割れ＋前日終値(${fmtNum(prev.c, 0)})下回りの弱気オーダーフロー継続。`;
+    baseHtfScore = -6;
+    baseHtfNote = `前月均衡(${fmtNum(pmEq, 0)})割れ＋前日終値(${fmtNum(prev.c, 0)})下回りの弱気オーダーフロー継続。`;
   } else if (curPrice > prev.c && curPrice > pmEq) {
-    htfScore = 6;
-    htfNote = `前月均衡(${fmtNum(pmEq, 0)})上抜け＋前日終値(${fmtNum(prev.c, 0)})上回りの強気オーダーフロー継続。`;
+    baseHtfScore = 6;
+    baseHtfNote = `前月均衡(${fmtNum(pmEq, 0)})上抜け＋前日終値(${fmtNum(prev.c, 0)})上回りの強気オーダーフロー継続。`;
   } else if (curPrice > prev.c) {
-    htfScore = 2;
-    htfNote = `前月均衡(${fmtNum(pmEq, 0)})近辺での攻防。前日終値比上振れで反応観察中。`;
+    baseHtfScore = 2;
+    baseHtfNote = `前月均衡(${fmtNum(pmEq, 0)})近辺での攻防。前日終値比上振れで反応観察中。`;
   } else if (curPrice < prev.c) {
-    htfScore = -2;
-    htfNote = `前月均衡(${fmtNum(pmEq, 0)})近辺での攻防。前日終値比下押しで反応観察中。`;
+    baseHtfScore = -2;
+    baseHtfNote = `前月均衡(${fmtNum(pmEq, 0)})近辺での攻防。前日終値比下押しで反応観察中。`;
   } else {
-    htfScore = 0;
-    htfNote = `前月均衡(${fmtNum(pmEq, 0)})近辺で均衡中。`;
+    baseHtfScore = 0;
+    baseHtfNote = `前月均衡(${fmtNum(pmEq, 0)})近辺で均衡中。`;
   }
-  htfScore = clamp(Math.round(htfScore), -10, 10);
+
+  const mtfAdj = evaluateHtfMtfAdjustment(weeklyStruct, monthlyStruct, curPrice);
+  const htfScore = clamp(Math.round(baseHtfScore + mtfAdj.delta), -10, 10);
+  const htfNote = mtfAdj.notes.length > 0
+    ? `${baseHtfNote} 【上位足支配】${mtfAdj.notes.join(' ')}`
+    : baseHtfNote;
 
   const totalScore = clamp(liqScore + fvgIrScore + pdScore + htfScore, -100, 100);
   let biasLabel = 'Neutral';
@@ -599,7 +885,7 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
     program = 'Buy Program 優位';
   }
 
-  // Primary & Secondary Draw on Liquidity (DOL) (PART-3: Bull/Bear 対称)
+  // Primary & Secondary Draw on Liquidity (DOL)
   let dolPrimary = { name: 'pwLow (前週安値) / 日足FVG CE', price: pwLow };
   let dolSecondary = { name: 'pdHigh / pwHigh', price: pdHigh };
   if (totalScore < -15) {
@@ -639,7 +925,7 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
     }
   }
 
-  // Scenarios (PART-1/3: 全数値を検出結果から動的導出・Bull/Bear 対称化)
+  // Scenarios
   const bearAnchorLabel = recentBearIr
     ? `日足Bearish IR(${fmtNum(recentBearIr.price)})`
     : `pdHigh(${fmtNum(pdHigh)})`;
@@ -739,7 +1025,18 @@ export function analyzeSMC(rawBars, evalPrice, options = {}) {
     activeUnfilledBearFvg,
     confirmedCount: n,
     hasProvisional,
-    latestConfirmedDate: last.date
+    latestConfirmedDate: last.date,
+    mtf: {
+      weekly: weeklyStruct,
+      monthly: monthlyStruct,
+      dataQuality: mtfBars.dataQuality,
+      htfAdjustment: {
+        baseScore: baseHtfScore,
+        delta: mtfAdj.delta,
+        finalScore: htfScore,
+        notes: mtfAdj.notes
+      }
+    }
   };
 }
 

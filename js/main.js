@@ -9,6 +9,8 @@ import {
 import { analyzeSMC, computeWhatIfPresets } from './smc_engine.js';
 import {
   DEFAULT_VIEW_COUNT,
+  getDefaultViewCountForTimeframe,
+  resolveChartTimeframeContext,
   computeViewport,
   resetViewportToLatest,
   zoomViewport,
@@ -24,12 +26,16 @@ const initialViewport = resetViewportToLatest(INITIAL_NIKKEI_DATA.length, DEFAUL
 export const state = {
   data: INITIAL_NIKKEI_DATA.map(d => ({ ...d })),
   activeTab: 'overview',
+  timeframe: 'daily', // 'monthly' | 'weekly' | 'daily'
   pdAnchor: 'monthly', // 'monthly' | 'swing' | 'weekly'
   layers: {
     liquidity: true,
     keyLevels: true,
     fvg: true,
     ir: true,
+    weeklyFvgIr: true,
+    monthlyFvgIr: true,
+    htfLiquidity: false,
     pd: true
   },
   bodyOnly: false, // Institutional Liquidity mode (hide wicks)
@@ -95,11 +101,49 @@ function getLatestConfirmedBar(bars) {
   return bars[bars.length - 1];
 }
 
+const TIMEFRAME_TITLES = {
+  monthly: '日経平均 月足 SMC 構造チャート',
+  weekly: '日経平均 週足 SMC 構造チャート',
+  daily: '日経平均 日足 SMC 構造チャート'
+};
+
+/**
+ * データ品質（平日欠落候補）の表示用テキストを生成する（テスト可能な純粋関数）。
+ */
+export function formatDataQualityNotice(dataQuality) {
+  if (!dataQuality || !dataQuality.hasMissingCandidates) {
+    return { visible: false, summary: '', detail: '' };
+  }
+  const latest = dataQuality.latestMissingDate || dataQuality.missingDates[dataQuality.missingDates.length - 1] || '';
+  const total = dataQuality.missingDates.length;
+  const recentText = (dataQuality.recentMissingDates || []).join(', ');
+  const summary = total === 1
+    ? `データ欠落候補あり（例: ${latest} ※祝日含む）`
+    : `データ欠落候補あり（例: ${latest} ほか全${total}日 ※祝日含む）`;
+  const detail = `直近候補: ${recentText} / partial 週:${dataQuality.partialWeeklyCount} 月:${dataQuality.partialMonthlyCount}`;
+  return { visible: true, summary, detail };
+}
+
+function getActiveChartBars() {
+  const ctx = resolveChartTimeframeContext(lastSmc, state);
+  return ctx.bars || [];
+}
+
 function syncViewportControls() {
-  const total = state.data.length;
+  const activeBars = getActiveChartBars();
+  const total = activeBars.length;
   const vp = computeViewport(total, state.viewStart, state.viewCount);
   state.viewStart = vp.start;
   state.viewCount = vp.count;
+
+  const titleEl = document.getElementById('chartTitleLabel');
+  if (titleEl) {
+    titleEl.textContent = TIMEFRAME_TITLES[state.timeframe] || TIMEFRAME_TITLES.daily;
+  }
+
+  document.querySelectorAll('.tf-tab-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.timeframe === state.timeframe);
+  });
 
   const panSlider = document.getElementById('chartPanSlider');
   if (panSlider) {
@@ -111,30 +155,46 @@ function syncViewportControls() {
 
   const infoEl = document.getElementById('chartRangeInfo');
   if (infoEl && total > 0) {
-    const firstDate = state.data[vp.start]?.date || '';
-    const lastDate = state.data[vp.end - 1]?.date || '';
-    infoEl.textContent = `表示: ${vp.count}本 / 全${total}本 (${firstDate} 〜 ${lastDate})`;
+    const firstBar = activeBars[vp.start];
+    const lastBar = activeBars[vp.end - 1];
+    const firstDate = (state.timeframe === 'monthly' ? firstBar?.period : firstBar?.date) || '';
+    const lastDate = (state.timeframe === 'monthly' ? lastBar?.period : lastBar?.date) || '';
+    const hasIncomplete = state.timeframe !== 'daily' && Boolean(lastSmc?.mtf?.[state.timeframe]?.hasIncomplete);
+    const incompleteNote = hasIncomplete ? ' ※最新バーは進行中（HTF判定除外）' : '';
+    infoEl.textContent = `表示: ${vp.count}本 / 全${total}本 (${firstDate} 〜 ${lastDate})${incompleteNote}`;
+  } else if (infoEl) {
+    infoEl.textContent = '表示: 0本 / 全0本';
   }
 
+  const defaultCnt = getDefaultViewCountForTimeframe(state.timeframe);
   document.querySelectorAll('[data-view-preset]').forEach(btn => {
     const preset = btn.dataset.viewPreset;
     const isActive = preset === 'all'
-      ? vp.count === total && total > DEFAULT_VIEW_COUNT
+      ? vp.count === total && total > defaultCnt
       : Number(preset) === vp.count || (preset === 'all' && vp.count === total);
     btn.classList.toggle('active', isActive);
   });
 }
 
 function updateChartReadout(smc) {
-  const idx = state.hoverIdx !== null ? state.hoverIdx : state.data.length - 1;
-  const hb = state.data[idx];
+  const { timeframe, bars: activeBars, struct } = resolveChartTimeframeContext(smc, state);
+  if (!activeBars || activeBars.length === 0) return;
+  const idx = state.hoverIdx !== null && state.hoverIdx < activeBars.length
+    ? state.hoverIdx
+    : activeBars.length - 1;
+  const hb = activeBars[idx];
   if (!hb) return;
 
   const setTxt = (id, v) => {
     const el = document.getElementById(id);
     if (el) el.textContent = v;
   };
-  setTxt('roDate', hb.date);
+  const dateLabel = timeframe === 'monthly'
+    ? `${hb.period || hb.date.slice(0, 7)} (${hb.barCount}本)`
+    : (timeframe === 'weekly'
+      ? `${hb.date}週 (${hb.barCount}本)`
+      : hb.date);
+  setTxt('roDate', dateLabel);
   setTxt('roO', fmtNum(hb.o));
   setTxt('roH', fmtNum(hb.h));
   setTxt('roL', fmtNum(hb.l));
@@ -142,13 +202,33 @@ function updateChartReadout(smc) {
 
   const tags = [];
   if (hb.provisional) tags.push('場中未確定');
-  if (smc) {
-    const matchSwing = smc.swings.find(s => s.idx === idx);
-    const matchFvg = smc.fvgs.find(f => f.idx === idx);
+  if (hb.incomplete) tags.push('進行中・HTF判定除外');
+  if (hb.partial && hb.missingDates && hb.missingDates.length > 0) {
+    tags.push(`欠落候補: ${hb.missingDates.join(', ')}`);
+  }
+  if (struct) {
+    const matchSwing = (struct.swings || []).find(s => s.idx === idx);
+    const matchFvg = (struct.fvgs || []).find(f => f.idx === idx);
+    const matchIr = (struct.irs || []).find(r => r.idx === idx);
     if (matchSwing) tags.push(matchSwing.type);
     if (matchFvg) tags.push(matchFvg.type);
+    if (matchIr) tags.push(matchIr.type);
   }
   setTxt('roTag', tags.length ? `[${tags.join(' / ')}]` : '');
+}
+
+function renderDataQualityBanner(smc) {
+  const banner = document.getElementById('dataQualityBanner');
+  if (!banner) return;
+  const notice = formatDataQualityNotice(smc && smc.mtf ? smc.mtf.dataQuality : null);
+  banner.classList.toggle('hidden', !notice.visible);
+  if (notice.visible) {
+    const sumEl = document.getElementById('dataQualitySummary');
+    const detEl = document.getElementById('dataQualityDetail');
+    if (sumEl) sumEl.textContent = notice.summary;
+    if (detEl) detEl.textContent = notice.detail;
+    banner.title = `前後の営業日バーから飛んでいる平日（祝日含む）を欠落候補として検知しています。${notice.detail}`;
+  }
 }
 
 export function renderChartOnly() {
@@ -162,7 +242,7 @@ export function renderChartOnly() {
 }
 
 // ==================== UI RENDERERS ====================
-export function renderAll() {
+export function renderAll(options = {}) {
   const evalPrice = state.isSimulating ? state.simPrice : undefined;
   const smc = analyzeSMC(state.data, evalPrice, {
     bodyOnly: state.bodyOnly,
@@ -170,6 +250,9 @@ export function renderAll() {
     isSimulating: state.isSimulating
   });
   lastSmc = smc;
+  if (options.resetViewport) {
+    resetViewportForData(options.preferredCount);
+  }
 
   const last = state.data[state.data.length - 1];
   const prev = state.data[state.data.length - 2] || last;
@@ -369,15 +452,36 @@ export function renderAll() {
   }
   const htfDom = document.getElementById('htfDominanceLabel');
   if (htfDom) {
-    const fvgList = [smc.activeUnfilledBullFvg, smc.activeUnfilledBearFvg].filter(Boolean);
-    if (fvgList.length > 0) {
-      const nearest = fvgList.sort((a, b) => Math.abs(a.ce - smc.curPrice) - Math.abs(b.ce - smc.curPrice))[0];
-      const prefix = nearest.type === 'Bullish FVG' ? 'Bull FVG' : 'Bear FVG';
-      htfDom.textContent = `${prefix} ${fmtNum(nearest.bottom, 0)}〜${fmtNum(nearest.top, 0)}`;
+    const mStruct = smc.mtf && smc.mtf.monthly;
+    const wStruct = smc.mtf && smc.mtf.weekly;
+    const activeMonthlyIr = mStruct
+      ? [mStruct.recentBearIr, mStruct.recentBullIr].find(r => r && !r.broken && r.held)
+      : null;
+    const activeWeeklyIr = wStruct
+      ? [wStruct.recentBearIr, wStruct.recentBullIr].find(r => r && !r.broken && r.held)
+      : null;
+    if (activeMonthlyIr) {
+      htfDom.textContent = `[月足] ${activeMonthlyIr.type} ${fmtNum(activeMonthlyIr.price, 0)}`;
+    } else if (activeWeeklyIr) {
+      htfDom.textContent = `[週足] ${activeWeeklyIr.type} ${fmtNum(activeWeeklyIr.price, 0)}`;
+    } else if (wStruct && (wStruct.activeUnfilledBullFvg || wStruct.activeUnfilledBearFvg)) {
+      const wList = [wStruct.activeUnfilledBullFvg, wStruct.activeUnfilledBearFvg].filter(Boolean);
+      const nearestW = wList.sort((a, b) => Math.abs(a.ce - smc.curPrice) - Math.abs(b.ce - smc.curPrice))[0];
+      htfDom.textContent = `[週足] ${nearestW.type === 'Bullish FVG' ? 'Bull FVG' : 'Bear FVG'} ${fmtNum(nearestW.bottom, 0)}〜${fmtNum(nearestW.top, 0)}`;
     } else {
-      htfDom.textContent = '未埋め日足FVGなし';
+      const fvgList = [smc.activeUnfilledBullFvg, smc.activeUnfilledBearFvg].filter(Boolean);
+      if (fvgList.length > 0) {
+        const nearest = fvgList.sort((a, b) => Math.abs(a.ce - smc.curPrice) - Math.abs(b.ce - smc.curPrice))[0];
+        const prefix = nearest.type === 'Bullish FVG' ? 'Bull FVG' : 'Bear FVG';
+        htfDom.textContent = `${prefix} ${fmtNum(nearest.bottom, 0)}〜${fmtNum(nearest.top, 0)}`;
+      } else {
+        htfDom.textContent = '未埋め上位足FVG/IRなし';
+      }
     }
   }
+
+  // Data Quality Notice (欠落候補バナー)
+  renderDataQualityBanner(smc);
 
   // Score Breakdown
   const breakdownEl = document.getElementById('scoreBreakdownList');
@@ -491,7 +595,42 @@ function renderScanner(smc) {
       note: k.swept ? '損切り吸収後の反転・利確反応に注意' : 'アルゴリズムが強く意識する特別Liquidity'
     });
   });
-  // FVGs
+  // Higher Timeframe (月足・週足) Unfilled FVGs & Recent IRs
+  const pushHtfRows = (struct, tfLabel, badgeBorderCls) => {
+    if (!struct) return;
+    (struct.unfilledFvgs || []).slice().reverse().forEach(f => {
+      rows.push({
+        cat: 'fvg',
+        badge: `${tfLabel} ${f.type === 'Bullish FVG' ? 'BULL FVG' : 'BEAR FVG'}`,
+        badgeCls: badgeBorderCls,
+        name: `[${tfLabel}] ${f.type} (CE ${fmtNum(f.ce)})`,
+        date: f.date,
+        levelText: `${fmtNum(f.bottom)} 〜 ${fmtNum(f.top)}`,
+        dist: f.ce - smc.curPrice,
+        status: `${f.status} (${Math.round(f.fillPct)}%)`,
+        note: `上位足(${tfLabel})の未解消不均衡。下位足より強い支配力`
+      });
+    });
+    [struct.recentBearIr, struct.recentBullIr].filter(Boolean).forEach(r => {
+      rows.push({
+        cat: 'ir',
+        badge: `${tfLabel} ${r.type}`,
+        badgeCls: badgeBorderCls,
+        name: `[${tfLabel}] ${r.type} (3本目検証: ${r.testDate})`,
+        date: r.date,
+        levelText: fmtNum(r.price),
+        dist: r.price - smc.curPrice,
+        status: r.broken ? '突破/無効化' : (r.held ? '精密反応・有効' : '検証待ち'),
+        note: `上位足(${tfLabel})のImmediate Rebalance。上位足支配の最重要ライン`
+      });
+    });
+  };
+  if (smc.mtf) {
+    pushHtfRows(smc.mtf.monthly, '月足', 'bg-indigo-500/15 text-indigo-300 border-indigo-500/40');
+    pushHtfRows(smc.mtf.weekly, '週足', 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40');
+  }
+
+  // Daily FVGs
   smc.fvgs.slice().reverse().forEach(f => {
     rows.push({
       cat: 'fvg', badge: f.type === 'Bullish FVG' ? 'BULL FVG' : 'BEAR FVG',
@@ -637,8 +776,10 @@ function renderChecklist() {
   if (progress) progress.textContent = `${checkedCount} / ${CHECKLIST_ITEMS.length}`;
 }
 
-function resetViewportForData(preferredCount = DEFAULT_VIEW_COUNT) {
-  const next = resetViewportToLatest(state.data.length, preferredCount);
+function resetViewportForData(preferredCount) {
+  const activeBars = getActiveChartBars();
+  const count = preferredCount || getDefaultViewCountForTimeframe(state.timeframe);
+  const next = resetViewportToLatest(activeBars.length, count);
   state.viewStart = next.viewStart;
   state.viewCount = next.viewCount;
   state.hoverIdx = null;
@@ -671,6 +812,17 @@ function setupEvents() {
     });
   }
 
+  // Timeframe Tabs (月足 / 週足 / 日足)
+  document.querySelectorAll('.tf-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tf = btn.dataset.timeframe;
+      if (!tf || tf === state.timeframe) return;
+      state.timeframe = tf;
+      resetViewportForData(getDefaultViewCountForTimeframe(tf));
+      renderChartOnly();
+    });
+  });
+
   // Layer Toggles
   document.querySelectorAll('[data-layer]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -692,11 +844,12 @@ function setupEvents() {
     });
   }
 
-  // Chart Viewport Controls (表示本数・ズーム・スクロール分離 / PART-4)
+  // Chart Viewport Controls (表示本数・ズーム・スクロール分離 / PART-4 / 時間足対応)
   document.querySelectorAll('[data-view-preset]').forEach(btn => {
     btn.addEventListener('click', () => {
       const preset = btn.dataset.viewPreset;
-      const count = preset === 'all' ? state.data.length : Number(preset);
+      const total = getActiveChartBars().length;
+      const count = preset === 'all' ? total : Number(preset);
       resetViewportForData(count);
       renderChartOnly();
     });
@@ -705,7 +858,8 @@ function setupEvents() {
   const btnZoomIn = document.getElementById('btnZoomIn');
   if (btnZoomIn) {
     btnZoomIn.addEventListener('click', () => {
-      const next = zoomViewport(state.data.length, state.viewStart, state.viewCount, 0.75, 1);
+      const total = getActiveChartBars().length;
+      const next = zoomViewport(total, state.viewStart, state.viewCount, 0.75, 1);
       state.viewStart = next.viewStart;
       state.viewCount = next.viewCount;
       renderChartOnly();
@@ -714,7 +868,8 @@ function setupEvents() {
   const btnZoomOut = document.getElementById('btnZoomOut');
   if (btnZoomOut) {
     btnZoomOut.addEventListener('click', () => {
-      const next = zoomViewport(state.data.length, state.viewStart, state.viewCount, 1.35, 1);
+      const total = getActiveChartBars().length;
+      const next = zoomViewport(total, state.viewStart, state.viewCount, 1.35, 1);
       state.viewStart = next.viewStart;
       state.viewCount = next.viewCount;
       renderChartOnly();
@@ -723,7 +878,8 @@ function setupEvents() {
   const btnPanLatest = document.getElementById('btnPanLatest');
   if (btnPanLatest) {
     btnPanLatest.addEventListener('click', () => {
-      const next = resetViewportToLatest(state.data.length, state.viewCount);
+      const total = getActiveChartBars().length;
+      const next = resetViewportToLatest(total, state.viewCount);
       state.viewStart = next.viewStart;
       state.viewCount = next.viewCount;
       renderChartOnly();
@@ -770,7 +926,8 @@ function setupEvents() {
   const canvas = document.getElementById('smcChartCanvas');
   if (canvas) {
     canvas.addEventListener('mousedown', (e) => {
-      if (!chartMeta || state.data.length <= state.viewCount) return;
+      const total = getActiveChartBars().length;
+      if (!chartMeta || total <= state.viewCount) return;
       isDraggingChart = true;
       dragStartX = e.clientX;
       dragStartViewStart = state.viewStart;
@@ -785,7 +942,7 @@ function setupEvents() {
       if (isDraggingChart) {
         const dx = e.clientX - dragStartX;
         const deltaBars = -Math.round(dx / Math.max(chartMeta.stepX, 2));
-        const next = panViewport(state.data.length, dragStartViewStart, state.viewCount, deltaBars);
+        const next = panViewport(getActiveChartBars().length, dragStartViewStart, state.viewCount, deltaBars);
         if (next.viewStart !== state.viewStart) {
           state.viewStart = next.viewStart;
           renderChartOnly();
@@ -819,7 +976,7 @@ function setupEvents() {
       const mx = e.clientX - rect.left;
       const ratio = (mx - chartMeta.pad.left) / Math.max(chartMeta.plotW, 1);
       const factor = e.deltaY < 0 ? 0.82 : 1.22;
-      const next = zoomViewport(state.data.length, state.viewStart, state.viewCount, factor, ratio);
+      const next = zoomViewport(getActiveChartBars().length, state.viewStart, state.viewCount, factor, ratio);
       state.viewStart = next.viewStart;
       state.viewCount = next.viewCount;
       renderChartOnly();
@@ -886,10 +1043,9 @@ function setupEvents() {
       state.isSimulating = false;
       state.simPrice = c;
       state.lastSyncText = `${date} (手動追加)`;
-      resetViewportForData(state.viewCount);
       if (slider) slider.value = String(Math.round(c));
       showToast(`${date} のローソク足を追加しSMCを再計算しました`);
-      renderAll();
+      renderAll({ resetViewport: true, preferredCount: state.viewCount });
     });
   }
 
@@ -942,10 +1098,9 @@ function setupEvents() {
         const latestConfirmed = getLatestConfirmedBar(parsed);
         state.simPrice = latestConfirmed.c;
         state.lastSyncText = `${parsed[parsed.length - 1].date} (手動取込)`;
-        resetViewportForData(DEFAULT_VIEW_COUNT);
         if (slider) slider.value = String(Math.round(state.simPrice));
         showToast(`${parsed.length}日分のデータを読み込み、SMCを再計算しました`);
-        renderAll();
+        renderAll({ resetViewport: true });
       } catch (err) {
         showToast('データの解析に失敗しました。形式を確認してください', 'error');
       }
@@ -960,12 +1115,11 @@ function setupEvents() {
       state.isSimulating = false;
       state.simPrice = state.data[state.data.length - 1].c;
       state.lastSyncText = '';
-      resetViewportForData(DEFAULT_VIEW_COUNT);
       if (slider) {
         slider.value = String(Math.round(state.simPrice));
       }
       showToast('初期実データ（2026/11/02〜12/07）へ復元しました');
-      renderAll();
+      renderAll({ resetViewport: true });
     });
   }
 
@@ -994,8 +1148,7 @@ function setupSyncEvents() {
   if (chkAuto) chkAuto.checked = state.autoFetch;
 
   const onDataLoaded = () => {
-    resetViewportForData(DEFAULT_VIEW_COUNT);
-    renderAll();
+    renderAll({ resetViewport: true });
   };
 
   const btnSaveAndFetch = document.getElementById('btnSaveAndFetch');
@@ -1045,8 +1198,7 @@ export function initApp() {
   if (state.autoFetch && state.feedUrl) {
     fetchRemoteFeed(state, {
       onDataLoaded: () => {
-        resetViewportForData(DEFAULT_VIEW_COUNT);
-        renderAll();
+        renderAll({ resetViewport: true });
       }
     }, true);
   }

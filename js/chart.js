@@ -1,7 +1,44 @@
 import { fmtNum, clamp } from './utils.js';
 
 export const DEFAULT_VIEW_COUNT = 60;
+export const DEFAULT_WEEKLY_VIEW_COUNT = 52;
+export const DEFAULT_MONTHLY_VIEW_COUNT = 26;
 export const MIN_VIEW_COUNT = 15;
+
+/**
+ * 時間足ごとの既定表示本数を返す。
+ */
+export function getDefaultViewCountForTimeframe(timeframe = 'daily') {
+  if (timeframe === 'monthly') return DEFAULT_MONTHLY_VIEW_COUNT;
+  if (timeframe === 'weekly') return DEFAULT_WEEKLY_VIEW_COUNT;
+  return DEFAULT_VIEW_COUNT;
+}
+
+/**
+ * 現在の時間足に応じた描画対象バー配列と SMC 構造を解決する（月足 / 週足 / 日足）。
+ */
+export function resolveChartTimeframeContext(smc, state) {
+  const timeframe = (state && state.timeframe) || 'daily';
+  if (timeframe === 'weekly' && smc && smc.mtf && smc.mtf.weekly) {
+    return {
+      timeframe: 'weekly',
+      bars: smc.mtf.weekly.bars || [],
+      struct: smc.mtf.weekly
+    };
+  }
+  if (timeframe === 'monthly' && smc && smc.mtf && smc.mtf.monthly) {
+    return {
+      timeframe: 'monthly',
+      bars: smc.mtf.monthly.bars || [],
+      struct: smc.mtf.monthly
+    };
+  }
+  return {
+    timeframe: 'daily',
+    bars: (state && state.data) || [],
+    struct: smc || {}
+  };
+}
 
 /**
  * 全データ本数に対し、有効な表示範囲 [start, end) を計算する。
@@ -109,6 +146,183 @@ export function buildKeyLevelDrawList(keyLevels, eqPools = []) {
   });
 }
 
+/**
+ * 日付文字列以上の最初のバーインデックスを探索する（上位足→下位足オーバーレイ X 座標マッピング用）。
+ */
+function findBarIndexByDate(bars, targetDate) {
+  if (!bars || bars.length === 0 || !targetDate) return 0;
+  for (let i = 0; i < bars.length; i++) {
+    if (bars[i].date >= targetDate) return i;
+  }
+  return bars.length - 1;
+}
+
+/**
+ * 上位足（週足・月足）FVG/IR オーバーレイの描画スタイル定義（日足と色・線種・ラベルで明確に区別）。
+ */
+const HTF_OVERLAY_STYLES = {
+  weekly: {
+    prefix: '[W]',
+    fvgDash: [6, 3],
+    fvgLineWidth: 1.5,
+    bullFill: 'rgba(6, 182, 212, 0.13)',
+    bullStroke: 'rgba(34, 211, 238, 0.8)',
+    bullText: '#67e8f9',
+    bearFill: 'rgba(249, 115, 22, 0.13)',
+    bearStroke: 'rgba(251, 146, 60, 0.8)',
+    bearText: '#fdba74',
+    irDash: [8, 3, 2, 3],
+    irLineWidth: 1.8,
+    irBullStroke: '#22d3ee',
+    irBullText: '#67e8f9',
+    irBearStroke: '#fb923c',
+    irBearText: '#fdba74',
+    liqBslColor: '#38bdf8',
+    liqSslColor: '#fb923c'
+  },
+  monthly: {
+    prefix: '[M]',
+    fvgDash: [10, 4],
+    fvgLineWidth: 2,
+    bullFill: 'rgba(99, 102, 241, 0.14)',
+    bullStroke: 'rgba(129, 140, 248, 0.85)',
+    bullText: '#c7d2fe',
+    bearFill: 'rgba(217, 70, 239, 0.14)',
+    bearStroke: 'rgba(232, 121, 249, 0.85)',
+    bearText: '#f5d0fe',
+    irDash: [12, 4],
+    irLineWidth: 2.2,
+    irBullStroke: '#a78bfa',
+    irBullText: '#ddd6fe',
+    irBearStroke: '#e879f9',
+    irBearText: '#f5d0fe',
+    liqBslColor: '#818cf8',
+    liqSslColor: '#e879f9'
+  }
+};
+
+/**
+ * 上位足（週足・月足）の未埋め FVG および直近 IR を現在のチャートへオーバーレイ描画する。
+ */
+function drawHtfFvgIrOverlay(ctx, htfStruct, tfKey, geom) {
+  if (!htfStruct) return;
+  const style = HTF_OVERLAY_STYLES[tfKey];
+  if (!style) return;
+  const { allBars, pad, W, minP, maxP, yOf, xOfOrig } = geom;
+
+  // 1. 未埋め・一部埋め上位足 FVG ゾーン
+  const fvgs = htfStruct.unfilledFvgs || (htfStruct.fvgs || []).filter(f => f.status !== '全埋め');
+  fvgs.forEach(fvg => {
+    // 現在の可視価格帯と交差しない遠いゾーンはスキップ（Y軸の視認性を維持）
+    if (fvg.top < minP || fvg.bottom > maxP) return;
+
+    const startIdx = findBarIndexByDate(allBars, fvg.startDate || fvg.date);
+    const xStart = clamp(xOfOrig(startIdx), pad.left, W - pad.right - 20);
+    const xEnd = W - pad.right;
+    if (xEnd <= xStart) return;
+
+    const yTop = yOf(fvg.top);
+    const yBot = yOf(fvg.bottom);
+    const h = Math.max(yBot - yTop, 3);
+    const isBull = fvg.type === 'Bullish FVG';
+
+    ctx.save();
+    ctx.fillStyle = isBull ? style.bullFill : style.bearFill;
+    ctx.fillRect(xStart, yTop, xEnd - xStart, h);
+
+    ctx.strokeStyle = isBull ? style.bullStroke : style.bearStroke;
+    ctx.lineWidth = style.fvgLineWidth;
+    ctx.setLineDash(style.fvgDash);
+    ctx.strokeRect(xStart, yTop, xEnd - xStart, h);
+
+    // CE 50% ライン
+    const yCe = yOf(fvg.ce);
+    ctx.globalAlpha = 0.65;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(xStart, yCe);
+    ctx.lineTo(xEnd, yCe);
+    ctx.stroke();
+    ctx.restore();
+
+    const lbl = `${style.prefix} ${isBull ? 'Bull FVG' : 'Bear FVG'} ${fvg.date.slice(0, 7)} (${Math.round(fvg.fillPct)}%埋)`;
+    ctx.fillStyle = isBull ? style.bullText : style.bearText;
+    ctx.fillText(lbl, xStart + 6, yTop + 12);
+  });
+
+  // 2. 直近の上位足 Immediate Rebalance (IR) ライン
+  const irCandidates = [];
+  if (htfStruct.recentBearIr) irCandidates.push(htfStruct.recentBearIr);
+  if (htfStruct.recentBullIr) irCandidates.push(htfStruct.recentBullIr);
+
+  irCandidates.forEach(ir => {
+    if (ir.price < minP || ir.price > maxP) return;
+    const y = yOf(ir.price);
+    const startIdx = findBarIndexByDate(allBars, ir.startDate || ir.date);
+    const xStart = clamp(xOfOrig(startIdx), pad.left, W - pad.right - 40);
+    const isBull = ir.type === 'Bullish IR';
+
+    ctx.save();
+    ctx.strokeStyle = isBull ? style.irBullStroke : style.irBearStroke;
+    ctx.lineWidth = style.irLineWidth;
+    ctx.globalAlpha = ir.broken ? 0.5 : 0.92;
+    ctx.setLineDash(ir.broken ? [3, 4] : style.irDash);
+    ctx.beginPath();
+    ctx.moveTo(xStart, y);
+    ctx.lineTo(W - pad.right, y);
+    ctx.stroke();
+    ctx.restore();
+
+    const stateTxt = ir.broken ? '突破' : (ir.held ? '有効' : '検証待');
+    const lbl = `${style.prefix} ${isBull ? 'Bull IR' : 'Bear IR'} ${fmtNum(ir.price, 0)} (${stateTxt})`;
+    const tw = ctx.measureText(lbl).width;
+    const lx = xStart + 6;
+    const boxY = isBull ? y + 3 : y - 16;
+    ctx.fillStyle = 'rgba(7, 11, 20, 0.88)';
+    ctx.fillRect(lx - 3, boxY, tw + 6, 14);
+    ctx.fillStyle = isBull ? style.irBullText : style.irBearText;
+    ctx.fillText(lbl, lx, boxY + 10);
+  });
+}
+
+/**
+ * 上位足（週足・月足）の未消化スイング Liquidity (BSL/SSL) を水準線として任意オーバーレイ描画する。
+ */
+function drawHtfLiquidityOverlay(ctx, htfStruct, tfKey, geom) {
+  if (!htfStruct || !htfStruct.swings) return;
+  const style = HTF_OVERLAY_STYLES[tfKey];
+  if (!style) return;
+  const { pad, W, minP, maxP, yOf } = geom;
+
+  // 可視レンジ内の未消化スイング高安（各最大直近3本）を描画
+  const unsweptBsl = htfStruct.swings
+    .filter(s => s.type === 'BSL' && !s.swept && s.price >= minP && s.price <= maxP)
+    .slice(-3);
+  const unsweptSsl = htfStruct.swings
+    .filter(s => s.type === 'SSL' && !s.swept && s.price >= minP && s.price <= maxP)
+    .slice(-3);
+
+  [...unsweptBsl, ...unsweptSsl].forEach(s => {
+    const y = yOf(s.price);
+    const color = s.type === 'BSL' ? style.liqBslColor : style.liqSslColor;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 4]);
+    ctx.beginPath();
+    ctx.moveTo(pad.left, y);
+    ctx.lineTo(W - pad.right, y);
+    ctx.stroke();
+    ctx.restore();
+
+    const lbl = `${style.prefix} ${s.type} ${fmtNum(s.price, 0)} (${s.date.slice(2, 7)})`;
+    ctx.fillStyle = color;
+    ctx.fillText(lbl, pad.left + 6, s.type === 'BSL' ? y - 4 : y + 11);
+  });
+}
+
 // ==================== CANVAS CANDLESTICK & SMC CHART RENDERER ====================
 export function drawChart(canvas, smc, state) {
   if (!canvas || !canvas.parentElement) return null;
@@ -128,7 +342,7 @@ export function drawChart(canvas, smc, state) {
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
 
-  const allBars = state.data || [];
+  const { timeframe, bars: allBars, struct } = resolveChartTimeframeContext(smc, state);
   const total = allBars.length;
   if (total === 0) return null;
 
@@ -139,15 +353,16 @@ export function drawChart(canvas, smc, state) {
   const visibleBars = allBars.slice(vp.start, vp.end);
   const n = visibleBars.length;
   const isShowingLatest = vp.end >= total;
+  const layers = state.layers || {};
 
-  // Price bounds based on visible window (and active P/D / current price when viewing latest)
+  // Price bounds based on visible window (日足表示のレンジは現行を維持)
   let minP = Math.min(...visibleBars.map(b => b.l));
   let maxP = Math.max(...visibleBars.map(b => b.h));
   if (isShowingLatest && Number.isFinite(smc.curPrice)) {
     minP = Math.min(minP, smc.curPrice);
     maxP = Math.max(maxP, smc.curPrice);
   }
-  if (isShowingLatest && state.layers.pd && smc.activePd) {
+  if (timeframe === 'daily' && isShowingLatest && layers.pd && smc.activePd) {
     minP = Math.min(minP, smc.activePd.low);
     maxP = Math.max(maxP, smc.activePd.high);
   }
@@ -157,10 +372,10 @@ export function drawChart(canvas, smc, state) {
 
   const yOf = (p) => pad.top + ((maxP - p) / (maxP - minP)) * plotH;
   const stepX = plotW / Math.max(n, 1);
-  // 元配列のインデックス origIdx を表示座標へ変換
   const xOfOrig = (origIdx) => pad.left + ((origIdx - vp.start) + 0.5) * stepX;
 
   const chartMeta = {
+    timeframe,
     pad, plotW, plotH, stepX, minP, maxP,
     n, start: vp.start, end: vp.end, total,
     bars: allBars, visibleBars
@@ -193,28 +408,24 @@ export function drawChart(canvas, smc, state) {
   ctx.rect(pad.left, pad.top, plotW, plotH);
   ctx.clip();
 
-  // Layer: Premium / Discount & OTE Background Zones
-  if (state.layers.pd && smc.activePd) {
+  // Layer: Premium / Discount & OTE Background Zones (日足または選択レンジ)
+  if (layers.pd && smc.activePd) {
     const pd = smc.activePd;
     const yHigh = yOf(pd.high);
     const yEq = yOf(pd.eq);
     const yLow = yOf(pd.low);
 
-    // Premium tint
     ctx.fillStyle = 'rgba(244, 63, 94, 0.05)';
     ctx.fillRect(pad.left, yHigh, plotW, yEq - yHigh);
-    // Discount tint
     ctx.fillStyle = 'rgba(16, 185, 129, 0.05)';
     ctx.fillRect(pad.left, yEq, plotW, yLow - yEq);
 
-    // OTE zones (Bearish OTE in Premium, Bullish OTE in Discount)
     ctx.fillStyle = 'rgba(168, 85, 247, 0.10)';
     const yBOH = yOf(pd.bearOteHigh), yBOL = yOf(pd.bearOteLow);
     ctx.fillRect(pad.left, yBOH, plotW, yBOL - yBOH);
     const yBuOH = yOf(pd.bullOteHigh), yBuOL = yOf(pd.bullOteLow);
     ctx.fillRect(pad.left, yBuOH, plotW, yBuOL - yBuOH);
 
-    // Equilibrium 0.5 Line
     ctx.save();
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.65)';
     ctx.setLineDash([4, 4]);
@@ -227,9 +438,33 @@ export function drawChart(canvas, smc, state) {
     ctx.fillText('Eq 50%', pad.left + 6, yEq - 4);
   }
 
-  // Layer: FVG Boxes
-  if (state.layers.fvg && smc.fvgs) {
-    smc.fvgs.forEach(fvg => {
+  // Layer: Higher Timeframe Overlays (月足・週足 FVG/IR & 上位足 Liquidity)
+  const overlayGeom = { allBars, pad, W, minP, maxP, yOf, xOfOrig };
+  if (smc && smc.mtf) {
+    if (timeframe === 'daily') {
+      if (layers.monthlyFvgIr) {
+        drawHtfFvgIrOverlay(ctx, smc.mtf.monthly, 'monthly', overlayGeom);
+      }
+      if (layers.weeklyFvgIr) {
+        drawHtfFvgIrOverlay(ctx, smc.mtf.weekly, 'weekly', overlayGeom);
+      }
+      if (layers.htfLiquidity) {
+        drawHtfLiquidityOverlay(ctx, smc.mtf.monthly, 'monthly', overlayGeom);
+        drawHtfLiquidityOverlay(ctx, smc.mtf.weekly, 'weekly', overlayGeom);
+      }
+    } else if (timeframe === 'weekly') {
+      if (layers.monthlyFvgIr) {
+        drawHtfFvgIrOverlay(ctx, smc.mtf.monthly, 'monthly', overlayGeom);
+      }
+      if (layers.htfLiquidity) {
+        drawHtfLiquidityOverlay(ctx, smc.mtf.monthly, 'monthly', overlayGeom);
+      }
+    }
+  }
+
+  // Layer: Active Timeframe FVG Boxes
+  if (layers.fvg && struct.fvgs) {
+    struct.fvgs.forEach(fvg => {
       const isUnfilled = fvg.status !== '全埋め';
       const xStartRaw = xOfOrig(fvg.idx - 1);
       const xEndRaw = isUnfilled ? (W - pad.right) : xOfOrig(Math.min(total - 1, fvg.idx + 4));
@@ -269,8 +504,8 @@ export function drawChart(canvas, smc, state) {
     });
   }
 
-  // Layer: Key Levels (pd/pw/pm 全6水準を対称・動的描画)
-  if (state.layers.keyLevels && smc.keyLevels) {
+  // Layer: Key Levels (pd/pw/pm 全6水準を対称・動的描画 — 日足タブ時)
+  if (timeframe === 'daily' && layers.keyLevels && smc.keyLevels) {
     const keysToDraw = buildKeyLevelDrawList(smc.keyLevels, smc.eqPools);
     keysToDraw.forEach(item => {
       const y = yOf(item.price);
@@ -291,22 +526,22 @@ export function drawChart(canvas, smc, state) {
     });
   }
 
-  // Layer: Recent Immediate Rebalance (IR) — Bearish IR & Bullish IR を対称描画 (PART-3)
-  if (state.layers.ir) {
+  // Layer: Active Timeframe Recent Immediate Rebalance (IR)
+  if (layers.ir) {
     const irsToDraw = [];
-    if (smc.recentBearIr) {
+    if (struct.recentBearIr) {
       irsToDraw.push({
-        ir: smc.recentBearIr,
-        label: `Bearish IR ${fmtNum(smc.recentBearIr.price, 0)}`,
+        ir: struct.recentBearIr,
+        label: `Bearish IR ${fmtNum(struct.recentBearIr.price, 0)}`,
         stroke: '#fbbf24',
         text: '#fcd34d',
         yOffset: -6
       });
     }
-    if (smc.recentBullIr) {
+    if (struct.recentBullIr) {
       irsToDraw.push({
-        ir: smc.recentBullIr,
-        label: `Bullish IR ${fmtNum(smc.recentBullIr.price, 0)}`,
+        ir: struct.recentBullIr,
+        label: `Bullish IR ${fmtNum(struct.recentBullIr.price, 0)}`,
         stroke: '#34d399',
         text: '#6ee7b7',
         yOffset: 12
@@ -336,12 +571,14 @@ export function drawChart(canvas, smc, state) {
   }
 
   // Candlesticks (visible window)
-  const candleW = Math.max(2, Math.min(18, stepX * 0.62));
+  const candleW = Math.max(2, Math.min(20, stepX * 0.62));
   visibleBars.forEach((b, localIdx) => {
     const origIdx = vp.start + localIdx;
     const x = xOfOrig(origIdx);
     const isBull = b.c >= b.o;
     const isProvisional = Boolean(b.provisional);
+    const isIncomplete = Boolean(b.incomplete) && timeframe !== 'daily';
+    const isPartial = Boolean(b.partial);
     const color = isBull ? '#10b981' : '#f43f5e';
     const yO = yOf(b.o);
     const yC = yOf(b.c);
@@ -351,18 +588,20 @@ export function drawChart(canvas, smc, state) {
     ctx.save();
     if (isProvisional) {
       ctx.globalAlpha = 0.65;
+    } else if (isIncomplete) {
+      ctx.globalAlpha = 0.72;
     }
 
     // Wick (hidden if Institutional bodyOnly mode is active)
     if (!state.bodyOnly) {
-      ctx.strokeStyle = isProvisional ? '#fbbf24' : color;
-      ctx.lineWidth = isProvisional ? 1.2 : 1.25;
-      if (isProvisional) ctx.setLineDash([2, 2]);
+      ctx.strokeStyle = isProvisional ? '#fbbf24' : (isIncomplete ? '#38bdf8' : color);
+      ctx.lineWidth = (isProvisional || isIncomplete) ? 1.2 : 1.25;
+      if (isProvisional || isIncomplete) ctx.setLineDash([2, 2]);
       ctx.beginPath();
       ctx.moveTo(x, yH);
       ctx.lineTo(x, yL);
       ctx.stroke();
-      if (isProvisional) ctx.setLineDash([]);
+      if (isProvisional || isIncomplete) ctx.setLineDash([]);
     }
 
     // Body
@@ -384,13 +623,32 @@ export function drawChart(canvas, smc, state) {
       ctx.fillText('未確定', x, Math.max(pad.top + 10, yH - 6));
       ctx.textAlign = 'left';
       ctx.font = '10px "JetBrains Mono", monospace';
+    } else if (isIncomplete) {
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 2]);
+      ctx.strokeRect(x - candleW / 2 - 0.5, bodyTop - 0.5, candleW + 1, bodyH + 1);
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#7dd3fc';
+      ctx.font = 'bold 9px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('進行中', x, Math.max(pad.top + 10, yH - 6));
+      ctx.textAlign = 'left';
+      ctx.font = '10px "JetBrains Mono", monospace';
+    } else if (isPartial && timeframe !== 'daily') {
+      // 週足・月足でデータ欠落候補を含む期間バーに小さな琥珀色ドットを付与
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(x, Math.max(pad.top + 5, yH - 5), 2.3, 0, Math.PI * 2);
+      ctx.fill();
     }
     ctx.restore();
   });
 
-  // Layer: Swing High (BSL) / Swing Low (SSL) Markers
-  if (state.layers.liquidity && smc.swings) {
-    smc.swings.forEach(s => {
+  // Layer: Active Timeframe Swing High (BSL) / Swing Low (SSL) Markers
+  if (layers.liquidity && struct.swings) {
+    struct.swings.forEach(s => {
       if (s.idx < vp.start || s.idx >= vp.end) return;
       const x = xOfOrig(s.idx);
       const y = yOf(s.price);
@@ -439,7 +697,7 @@ export function drawChart(canvas, smc, state) {
 
   ctx.restore(); // end plot clip
 
-  // X-axis date labels (dynamic stride based on visible count)
+  // X-axis date labels (時間足・表示本数に応じた書式)
   const labelStride = Math.max(1, Math.ceil(n / 8));
   ctx.fillStyle = '#64748b';
   ctx.font = '10px "JetBrains Mono", monospace';
@@ -447,7 +705,14 @@ export function drawChart(canvas, smc, state) {
     if (localIdx % labelStride === 0 || localIdx === n - 1) {
       const x = xOfOrig(vp.start + localIdx);
       ctx.textAlign = 'center';
-      const dateLbl = n > 120 ? b.date.slice(2, 7) : b.date.slice(5);
+      let dateLbl;
+      if (timeframe === 'monthly') {
+        dateLbl = b.period || b.date.slice(0, 7);
+      } else if (timeframe === 'weekly') {
+        dateLbl = n > 60 ? b.date.slice(2, 7) : b.date.slice(2);
+      } else {
+        dateLbl = n > 120 ? b.date.slice(2, 7) : b.date.slice(5);
+      }
       ctx.fillText(dateLbl, x, H - 8);
     }
   });
