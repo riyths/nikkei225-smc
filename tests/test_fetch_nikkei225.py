@@ -4,6 +4,7 @@ scripts/fetch_nikkei225.py の単体テスト（モックベース）。
 J-Quants API 優先経路（indices / daily_quotes / ページネーション）、
 エラー・バー不足時の Yahoo Finance フォールバック、未設定時の Yahoo 経路を検証する。
 """
+import datetime as dt
 import io
 import json
 import os
@@ -152,6 +153,102 @@ class TestFetchNikkei225(unittest.TestCase):
             err_text = stderr_buf.getvalue()
             self.assertIn("falling back to Yahoo Finance", err_text)
             self.assertNotIn(secret, err_text)
+
+    def test_default_days_limit_is_500_and_normalize_trims_to_limit(self):
+        self.assertEqual(mod.DAYS_LIMIT, 500)
+        start = dt.date(2025, 1, 1)
+        rows = [
+            {
+                "date": (start + dt.timedelta(days=i)).strftime("%Y-%m-%d"),
+                "o": 50000.0 + i,
+                "h": 50500.0 + i,
+                "l": 49500.0 + i,
+                "c": 50100.0 + i,
+            }
+            for i in range(520)
+        ]
+        normalized = mod.normalize_bars(rows)
+        self.assertEqual(len(normalized), 500)
+        self.assertEqual(normalized[0]["date"], rows[20]["date"])
+        self.assertEqual(normalized[-1]["date"], rows[-1]["date"])
+
+    def test_fetch_from_yahoo_n225_uses_5y_range_and_500_limit(self):
+        base_dt = dt.datetime(2025, 1, 1, 15, 0, tzinfo=mod.JST)
+        count = 515
+        timestamps = [int((base_dt + dt.timedelta(days=i)).timestamp()) for i in range(count)]
+        payload = {
+            "chart": {
+                "result": [
+                    {
+                        "timestamp": timestamps,
+                        "indicators": {
+                            "quote": [
+                                {
+                                    "open": [55000.0 + i for i in range(count)],
+                                    "high": [55500.0 + i for i in range(count)],
+                                    "low": [54500.0 + i for i in range(count)],
+                                    "close": [55200.0 + i for i in range(count)],
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        }
+        captured = []
+
+        def fake_urlopen(req, timeout=20):
+            captured.append(req.full_url)
+            return FakeResponse(payload)
+
+        with mock.patch.object(mod.urllib.request, "urlopen", side_effect=fake_urlopen):
+            bars = mod.fetch_from_yahoo_n225()
+            self.assertEqual(len(captured), 1)
+            self.assertIn("range=5y", captured[0])
+            self.assertEqual(len(bars), 500)
+
+    def test_mark_provisional_before_and_after_1530_jst(self):
+        sample = [
+            {"date": "2026-12-07", "o": 60407.23, "h": 60737.57, "l": 59328.76, "c": 59756.85},
+            {"date": "2026-12-08", "o": 59080.78, "h": 59080.78, "l": 58608.70, "c": 58950.39},
+        ]
+
+        # 09:41 JST -> 当日バーに provisional: True が付与される
+        at_morning = dt.datetime(2026, 12, 8, 9, 41, tzinfo=mod.JST)
+        res_morning = mod.mark_provisional_bars(sample, now_jst=at_morning)
+        self.assertNotIn("provisional", res_morning[0])
+        self.assertTrue(res_morning[1].get("provisional"))
+        # 既存フィールドが維持されていること（後方互換）
+        for key in ("date", "o", "h", "l", "c"):
+            self.assertEqual(res_morning[1][key], sample[1][key])
+
+        # 15:30:00 JST（境界）-> 15:30 以前なので provisional: True
+        at_1530 = dt.datetime(2026, 12, 8, 15, 30, 0, tzinfo=mod.JST)
+        res_1530 = mod.mark_provisional_bars(sample, now_jst=at_1530)
+        self.assertTrue(res_1530[1].get("provisional"))
+
+        # 15:31:00 JST（大引け確定後）-> provisional なし
+        at_1531 = dt.datetime(2026, 12, 8, 15, 31, 0, tzinfo=mod.JST)
+        res_1531 = mod.mark_provisional_bars(sample, now_jst=at_1531)
+        self.assertNotIn("provisional", res_1531[0])
+        self.assertNotIn("provisional", res_1531[1])
+
+    def test_fetch_ohlc_marks_provisional_for_intraday_today_bar(self):
+        sample_bars = [
+            {"date": "2026-12-03", "o": 60832.90, "h": 61773.01, "l": 60704.12, "c": 61609.90},
+            {"date": "2026-12-04", "o": 61662.66, "h": 62157.84, "l": 59748.54, "c": 59944.73},
+            {"date": "2026-12-05", "o": 59900.00, "h": 60200.00, "l": 59600.00, "c": 59800.00},
+            {"date": "2026-12-07", "o": 60407.23, "h": 60737.57, "l": 59328.76, "c": 59756.85},
+            {"date": "2026-12-08", "o": 59080.78, "h": 59080.78, "l": 58608.70, "c": 58950.39},
+        ]
+        now_intraday = dt.datetime(2026, 12, 8, 11, 15, tzinfo=mod.JST)
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(mod, "fetch_from_yahoo_n225", return_value=sample_bars):
+            bars, symbol, source = mod.fetch_ohlc(now_jst=now_intraday)
+            self.assertEqual(symbol, "^N225")
+            self.assertEqual(source, "Yahoo Finance (^N225)")
+            self.assertNotIn("provisional", bars[-2])
+            self.assertTrue(bars[-1].get("provisional"))
 
 
 if __name__ == "__main__":

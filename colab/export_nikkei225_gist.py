@@ -8,15 +8,15 @@ import json
 import urllib.request
 
 
-def push_nikkei225_to_gist(df, gist_id: str, github_token: str, filename: str = "nikkei225.json"):
+def push_nikkei225_to_gist(df, gist_id: str, github_token: str, filename: str = "nikkei225.json", days_limit: int = 500):
     """
-    df: pandas.DataFrame with columns ['Date', 'Open', 'High', 'Low', 'Close'] (直近60営業日推奨)
+    df: pandas.DataFrame with columns ['Date', 'Open', 'High', 'Low', 'Close'] (直近500営業日推奨)
     gist_id: 更新対象の既存Gist ID
     github_token: gist権限を持つ GitHub Personal Access Token
     """
     jst = dt.timezone(dt.timedelta(hours=9))
     bars = []
-    for _, row in df.tail(60).iterrows():
+    for _, row in df.tail(days_limit).iterrows():
         bars.append({
             "date": str(row["Date"])[:10],
             "o": round(float(row["Open"]), 2),

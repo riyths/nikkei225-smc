@@ -1,0 +1,1057 @@
+import {
+  INITIAL_NIKKEI_DATA,
+  CHECKLIST_ITEMS,
+  fmtNum,
+  fmtSigned,
+  showToast,
+  fallbackCopy
+} from './utils.js';
+import { analyzeSMC, computeWhatIfPresets } from './smc_engine.js';
+import {
+  DEFAULT_VIEW_COUNT,
+  computeViewport,
+  resetViewportToLatest,
+  zoomViewport,
+  panViewport,
+  drawChart
+} from './chart.js';
+import { detectNyDstMode, updateClocksAndKillzones } from './killzone.js';
+import { fetchRemoteFeed } from './feed.js';
+
+// ==================== APPLICATION STATE ====================
+const initialViewport = resetViewportToLatest(INITIAL_NIKKEI_DATA.length, DEFAULT_VIEW_COUNT);
+
+export const state = {
+  data: INITIAL_NIKKEI_DATA.map(d => ({ ...d })),
+  activeTab: 'overview',
+  pdAnchor: 'monthly', // 'monthly' | 'swing' | 'weekly'
+  layers: {
+    liquidity: true,
+    keyLevels: true,
+    fvg: true,
+    ir: true,
+    pd: true
+  },
+  bodyOnly: false, // Institutional Liquidity mode (hide wicks)
+  simPrice: INITIAL_NIKKEI_DATA[INITIAL_NIKKEI_DATA.length - 1].c,
+  isSimulating: false,
+  hoverIdx: null,
+  viewStart: initialViewport.viewStart,
+  viewCount: initialViewport.viewCount,
+  scanFilter: 'all',
+  dstMode: detectNyDstMode(), // America/New_York オフセットから自動判定 (OPEN-7)
+  planDirection: 'long', // 'long' | 'short'
+  checklist: {},
+  feedUrl: './nikkei225.json',
+  autoFetch: true,
+  lastSyncText: ''
+};
+
+let chartMeta = null;
+let lastSmc = null;
+let lastWhatIf = null;
+let isDraggingChart = false;
+let dragStartX = 0;
+let dragStartViewStart = 0;
+
+/**
+ * localStorage から設定を復元する（PART-6 修正: '0' のときも autoFetch=false を正しく復元）。
+ */
+export function restoreSettingsFromStorage(targetState, storage) {
+  if (!storage) return;
+  try {
+    const saved = storage.getItem('nk225_smc_chk');
+    if (saved) targetState.checklist = JSON.parse(saved);
+    const savedUrl = storage.getItem('nk225_smc_feed_url');
+    if (savedUrl) targetState.feedUrl = savedUrl;
+    const savedAuto = storage.getItem('nk225_smc_auto_fetch');
+    if (savedAuto !== null) {
+      targetState.autoFetch = savedAuto === '1';
+    }
+  } catch (_) {
+    // ignore storage access errors
+  }
+}
+
+/**
+ * ヘッダー基準日時ラベルを生成する（PART-5 修正: 固定文字列 '12:35 JST' を廃止）。
+ */
+export function formatDataAsOfLabel(targetState, smc) {
+  const last = targetState.data[targetState.data.length - 1];
+  const baseDate = (smc && smc.latestConfirmedDate) || (last ? last.date : '—');
+  if (targetState.isSimulating) {
+    return `SIMULATION (${baseDate}基準)`;
+  }
+  if (targetState.lastSyncText) {
+    return targetState.lastSyncText;
+  }
+  return `${baseDate} (初期データ)`;
+}
+
+function getLatestConfirmedBar(bars) {
+  for (let i = bars.length - 1; i >= 0; i--) {
+    if (!bars[i].provisional) return bars[i];
+  }
+  return bars[bars.length - 1];
+}
+
+function syncViewportControls() {
+  const total = state.data.length;
+  const vp = computeViewport(total, state.viewStart, state.viewCount);
+  state.viewStart = vp.start;
+  state.viewCount = vp.count;
+
+  const panSlider = document.getElementById('chartPanSlider');
+  if (panSlider) {
+    panSlider.min = '0';
+    panSlider.max = String(vp.maxStart);
+    panSlider.value = String(vp.start);
+    panSlider.disabled = vp.maxStart === 0;
+  }
+
+  const infoEl = document.getElementById('chartRangeInfo');
+  if (infoEl && total > 0) {
+    const firstDate = state.data[vp.start]?.date || '';
+    const lastDate = state.data[vp.end - 1]?.date || '';
+    infoEl.textContent = `表示: ${vp.count}本 / 全${total}本 (${firstDate} 〜 ${lastDate})`;
+  }
+
+  document.querySelectorAll('[data-view-preset]').forEach(btn => {
+    const preset = btn.dataset.viewPreset;
+    const isActive = preset === 'all'
+      ? vp.count === total && total > DEFAULT_VIEW_COUNT
+      : Number(preset) === vp.count || (preset === 'all' && vp.count === total);
+    btn.classList.toggle('active', isActive);
+  });
+}
+
+function updateChartReadout(smc) {
+  const idx = state.hoverIdx !== null ? state.hoverIdx : state.data.length - 1;
+  const hb = state.data[idx];
+  if (!hb) return;
+
+  const setTxt = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = v;
+  };
+  setTxt('roDate', hb.date);
+  setTxt('roO', fmtNum(hb.o));
+  setTxt('roH', fmtNum(hb.h));
+  setTxt('roL', fmtNum(hb.l));
+  setTxt('roC', fmtNum(hb.c));
+
+  const tags = [];
+  if (hb.provisional) tags.push('場中未確定');
+  if (smc) {
+    const matchSwing = smc.swings.find(s => s.idx === idx);
+    const matchFvg = smc.fvgs.find(f => f.idx === idx);
+    if (matchSwing) tags.push(matchSwing.type);
+    if (matchFvg) tags.push(matchFvg.type);
+  }
+  setTxt('roTag', tags.length ? `[${tags.join(' / ')}]` : '');
+}
+
+export function renderChartOnly() {
+  if (!lastSmc) return;
+  syncViewportControls();
+  updateChartReadout(lastSmc);
+  if (state.activeTab === 'overview') {
+    const canvas = document.getElementById('smcChartCanvas');
+    chartMeta = drawChart(canvas, lastSmc, state);
+  }
+}
+
+// ==================== UI RENDERERS ====================
+export function renderAll() {
+  const evalPrice = state.isSimulating ? state.simPrice : undefined;
+  const smc = analyzeSMC(state.data, evalPrice, {
+    bodyOnly: state.bodyOnly,
+    pdAnchor: state.pdAnchor,
+    isSimulating: state.isSimulating
+  });
+  lastSmc = smc;
+
+  const last = state.data[state.data.length - 1];
+  const prev = state.data[state.data.length - 2] || last;
+  const isLatestProvisional = Boolean(last && last.provisional);
+
+  // Header price (通常時は最新バー価格を表示し、場中未確定ならバッジを付与)
+  const displayPrice = state.isSimulating ? state.simPrice : last.c;
+  const diff = displayPrice - prev.c;
+  const diffPct = prev.c ? (diff / prev.c) * 100 : 0;
+  const hdrPriceEl = document.getElementById('hdrPrice');
+  if (hdrPriceEl) hdrPriceEl.textContent = fmtNum(displayPrice);
+  const hdrDiff = document.getElementById('hdrDiff');
+  if (hdrDiff) {
+    hdrDiff.textContent = `${fmtSigned(diff)} (${fmtSigned(diffPct)}%)`;
+    hdrDiff.className = `font-mono-num text-xs font-semibold ${diff >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+  }
+
+  // OPEN-3: 場中未確定バッジ表示
+  const provBadge = document.getElementById('provisionalBadge');
+  if (provBadge) {
+    provBadge.classList.toggle('hidden', !isLatestProvisional || state.isSimulating);
+    if (isLatestProvisional) {
+      provBadge.title = `当日バー(${last.date})は15:30 JST前の場中未確定データです。SMC構造検出は確定足(${smc.latestConfirmedDate}まで)のみで計算しています。`;
+    }
+  }
+  const provNote = document.getElementById('provisionalAsOfNote');
+  if (provNote) {
+    provNote.classList.toggle('hidden', !isLatestProvisional || state.isSimulating);
+    if (isLatestProvisional) {
+      provNote.textContent = `場中未確定 (SMC判定: ${smc.latestConfirmedDate}確定足まで)`;
+    }
+  }
+
+  // PART-5: 基準日時（固定文字列 12:35 JST を廃止）
+  const asOfEl = document.getElementById('dataAsOfLabel');
+  if (asOfEl) {
+    asOfEl.textContent = formatDataAsOfLabel(state, smc);
+  }
+
+  if (!smc.activePd || !smc.dol) {
+    renderChartOnly();
+    return;
+  }
+
+  // KPI 1: Bias
+  const biasLabel = document.getElementById('biasLabel');
+  const biasBadge = document.getElementById('biasProgramBadge');
+  const biasBar = document.getElementById('biasBarFill');
+  if (biasLabel) biasLabel.textContent = smc.bias.label;
+  const biasScoreNum = document.getElementById('biasScoreNum');
+  if (biasScoreNum) biasScoreNum.textContent = `${fmtSigned(smc.bias.score, 0)} / 100`;
+  if (biasBadge) biasBadge.textContent = smc.bias.program;
+
+  if (biasLabel && biasBadge && biasBar) {
+    if (smc.bias.score <= -16) {
+      biasLabel.className = 'text-2xl font-extrabold tracking-tight text-rose-400';
+      biasBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 bg-rose-500/15 text-rose-300 border border-rose-500/35';
+      const w = Math.abs(smc.bias.score) / 2;
+      biasBar.style.left = `${50 - w}%`;
+      biasBar.style.width = `${w}%`;
+      biasBar.className = 'absolute inset-y-0 bg-rose-500 transition-all duration-300 rounded-full';
+    } else if (smc.bias.score >= 16) {
+      biasLabel.className = 'text-2xl font-extrabold tracking-tight text-emerald-400';
+      biasBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 bg-emerald-500/15 text-emerald-300 border border-emerald-500/35';
+      const w = smc.bias.score / 2;
+      biasBar.style.left = '50%';
+      biasBar.style.width = `${w}%`;
+      biasBar.className = 'absolute inset-y-0 bg-emerald-500 transition-all duration-300 rounded-full';
+    } else {
+      biasLabel.className = 'text-2xl font-extrabold tracking-tight text-amber-300';
+      biasBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 bg-amber-500/15 text-amber-300 border border-amber-500/35';
+      const w = Math.max(Math.abs(smc.bias.score) / 2, 2);
+      biasBar.style.left = smc.bias.score < 0 ? `${50 - w}%` : '50%';
+      biasBar.style.width = `${w}%`;
+      biasBar.className = 'absolute inset-y-0 bg-amber-400 transition-all duration-300 rounded-full';
+    }
+  }
+
+  // KPI 2: Draw on Liquidity
+  const pDol = smc.dol.primary;
+  const sDol = smc.dol.secondary;
+  const pDist = pDol.price - smc.curPrice;
+  const pDistPct = (pDist / smc.curPrice) * 100;
+  const sDistPct = ((sDol.price - smc.curPrice) / smc.curPrice) * 100;
+  const dolPrimaryName = document.getElementById('dolPrimaryName');
+  const dolPrimaryPrice = document.getElementById('dolPrimaryPrice');
+  const dolDistEl = document.getElementById('dolPrimaryDist');
+  const dolSecEl = document.getElementById('dolSecondaryNote');
+  if (dolPrimaryName) dolPrimaryName.textContent = pDol.name;
+  if (dolPrimaryPrice) dolPrimaryPrice.textContent = fmtNum(pDol.price);
+  if (dolDistEl) {
+    dolDistEl.textContent = `${fmtSigned(pDist)} (${fmtSigned(pDistPct)}%)`;
+    dolDistEl.className = `font-mono-num text-xs ${pDist >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+  }
+  if (dolSecEl) {
+    dolSecEl.textContent = `対抗レベル: ${sDol.name} ${fmtNum(sDol.price)} (${fmtSigned(sDistPct)}%)`;
+  }
+
+  // KPI 3: Premium / Discount
+  const pd = smc.activePd;
+  const pdPercentVal = document.getElementById('pdPercentVal');
+  const pdEqDiff = document.getElementById('pdEqDiff');
+  const pdBadge = document.getElementById('pdZoneBadge');
+  const pdLegLabel = document.getElementById('pdLegLabel');
+  const pdOteStatus = document.getElementById('pdOteStatus');
+  if (pdPercentVal) pdPercentVal.textContent = `${fmtNum(pd.pct, 1)}%`;
+  if (pdEqDiff) pdEqDiff.textContent = `Eq ${fmtNum(pd.eq)} 比 ${fmtSigned(smc.curPrice - pd.eq)}`;
+  if (pdBadge) {
+    pdBadge.textContent = pd.zone;
+    pdBadge.className = pd.zone === 'Premium'
+      ? 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/35'
+      : 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35';
+  }
+  if (pdLegLabel) pdLegLabel.textContent = `基準: ${pd.name}`;
+  if (pdOteStatus) pdOteStatus.textContent = pd.oteState;
+
+  // P/D Anchor Select labels (PART-1: 固定文字列を検出レンジから動的更新)
+  const pdSelectEl = document.getElementById('pdAnchorSelect');
+  if (pdSelectEl && smc.pdRanges) {
+    const optLabels = {
+      monthly: `P/D基準: ${smc.pdRanges.monthly.name} (${fmtNum(smc.pdRanges.monthly.high, 0)} / ${fmtNum(smc.pdRanges.monthly.low, 0)})`,
+      swing: `P/D基準: ${smc.pdRanges.swing.name} (${fmtNum(smc.pdRanges.swing.low, 0)} → ${fmtNum(smc.pdRanges.swing.high, 0)})`,
+      weekly: `P/D基準: ${smc.pdRanges.weekly.name} (${fmtNum(smc.pdRanges.weekly.high, 0)} / ${fmtNum(smc.pdRanges.weekly.low, 0)})`
+    };
+    Array.from(pdSelectEl.options).forEach(opt => {
+      if (optLabels[opt.value]) opt.textContent = optLabels[opt.value];
+    });
+  }
+
+  // KPI 4: IR & Sweep (PART-1/3: Bearish IR / Bullish IR および Bull/Bear FVG を対称表示)
+  const bearIr = smc.recentBearIr;
+  const bullIr = smc.recentBullIr;
+  const latestIr = (bearIr && bullIr)
+    ? (bullIr.idx >= bearIr.idx ? bullIr : bearIr)
+    : (bearIr || bullIr || null);
+  const irTitle = document.getElementById('irStatusTitle');
+  const irSub = document.getElementById('irStatusSub');
+  const findBarByDate = (dateStr) => state.data.find(b => b.date === dateStr) || null;
+  if (latestIr && latestIr.type === 'Bearish IR') {
+    const testBar = findBarByDate(latestIr.testDate);
+    if (!latestIr.broken) {
+      if (irTitle) {
+        irTitle.textContent = `日足Bearish IR 有効 (${fmtNum(latestIr.price)})`;
+        irTitle.className = 'text-sm font-bold text-amber-300';
+      }
+      if (irSub) {
+        const testInfo = testBar
+          ? `${latestIr.testDate}高値 ${fmtNum(testBar.h)} で検証後に反落。`
+          : `${latestIr.testDate}にレジスタンス検証済。`;
+        const sweepInfo = smc.keyLevels.pwLow.swept
+          ? 'pwLowまでスイープ済。'
+          : (smc.keyLevels.pdLow.swept ? 'pdLowスイープ済、pwLow接近中。' : '下値Liquidity到達待ち。');
+        irSub.textContent = `${testInfo}${sweepInfo}`;
+      }
+    } else {
+      if (irTitle) {
+        irTitle.textContent = `Bearish IR 上抜け無効化 (${fmtNum(latestIr.price)})`;
+        irTitle.className = 'text-sm font-bold text-emerald-300';
+      }
+      if (irSub) {
+        irSub.textContent = `${latestIr.date}形成のBearish IRを突破。pdHigh/pwHigh方向へのBuy Program優位に変化。`;
+      }
+    }
+  } else if (latestIr && latestIr.type === 'Bullish IR') {
+    const testBar = findBarByDate(latestIr.testDate);
+    if (!latestIr.broken) {
+      if (irTitle) {
+        irTitle.textContent = `日足Bullish IR 有効 (${fmtNum(latestIr.price)})`;
+        irTitle.className = 'text-sm font-bold text-emerald-300';
+      }
+      if (irSub) {
+        const testInfo = testBar
+          ? `${latestIr.testDate}安値 ${fmtNum(testBar.l)} で検証後に反発。`
+          : `${latestIr.testDate}にサポート検証済。`;
+        const sweepInfo = smc.keyLevels.pwHigh.swept
+          ? 'pwHighまでスイープ済。'
+          : (smc.keyLevels.pdHigh.swept ? 'pdHighスイープ済、pwHigh接近中。' : '上値Liquidity到達待ち。');
+        irSub.textContent = `${testInfo}${sweepInfo}`;
+      }
+    } else {
+      if (irTitle) {
+        irTitle.textContent = `Bullish IR 下抜け無効化 (${fmtNum(latestIr.price)})`;
+        irTitle.className = 'text-sm font-bold text-rose-300';
+      }
+      if (irSub) {
+        irSub.textContent = `${latestIr.date}形成のBullish IRを割れ。pdLow/pwLow方向へのSell Program優位に変化。`;
+      }
+    }
+  } else {
+    if (irTitle) {
+      irTitle.textContent = '直近の日足IRは未検出';
+      irTitle.className = 'text-sm font-bold text-slate-300';
+    }
+    if (irSub) {
+      irSub.textContent = `最新確定足(${smc.latestConfirmedDate})時点で直近3本内の日足IRは形成されていません。`;
+    }
+  }
+  const htfDom = document.getElementById('htfDominanceLabel');
+  if (htfDom) {
+    const fvgList = [smc.activeUnfilledBullFvg, smc.activeUnfilledBearFvg].filter(Boolean);
+    if (fvgList.length > 0) {
+      const nearest = fvgList.sort((a, b) => Math.abs(a.ce - smc.curPrice) - Math.abs(b.ce - smc.curPrice))[0];
+      const prefix = nearest.type === 'Bullish FVG' ? 'Bull FVG' : 'Bear FVG';
+      htfDom.textContent = `${prefix} ${fmtNum(nearest.bottom, 0)}〜${fmtNum(nearest.top, 0)}`;
+    } else {
+      htfDom.textContent = '未埋め日足FVGなし';
+    }
+  }
+
+  // Score Breakdown
+  const breakdownEl = document.getElementById('scoreBreakdownList');
+  if (breakdownEl) {
+    breakdownEl.innerHTML = smc.bias.components.map(c => {
+      const pct = Math.min(100, (Math.abs(c.score) / c.max) * 100);
+      const color = c.score > 0 ? 'bg-emerald-500' : (c.score < 0 ? 'bg-rose-500' : 'bg-slate-500');
+      const txtCol = c.score > 0 ? 'text-emerald-400' : (c.score < 0 ? 'text-rose-400' : 'text-slate-400');
+      return `
+        <div class="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800/80">
+          <div class="flex items-center justify-between text-xs mb-1">
+            <span class="font-semibold text-slate-200">${c.name}</span>
+            <span class="font-mono-num font-bold ${txtCol}">${fmtSigned(c.score, 0)} / ±${c.max}</span>
+          </div>
+          <div class="h-1.5 rounded-full bg-slate-800 overflow-hidden mb-1.5">
+            <div class="h-full ${color} rounded-full transition-all duration-300" style="width:${pct}%"></div>
+          </div>
+          <p class="text-[11px] text-slate-400 leading-snug">${c.note}</p>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // Scenarios
+  const setTxt = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = v;
+  };
+  setTxt('bearishProbTag', smc.scenarios.bearish.tag);
+  setTxt('bearishScenarioBody', smc.scenarios.bearish.body);
+  setTxt('bearishInvalidation', smc.scenarios.bearish.invalidation);
+  setTxt('bullishProbTag', smc.scenarios.bullish.tag);
+  setTxt('bullishScenarioBody', smc.scenarios.bullish.body);
+  setTxt('bullishInvalidation', smc.scenarios.bullish.invalidation);
+
+  // Confluence Checklist
+  const confEl = document.getElementById('confluenceList');
+  if (confEl) {
+    confEl.innerHTML = smc.confluences.map(item => `
+      <div class="flex items-start gap-2.5 p-2 rounded-lg bg-slate-900/60 border ${item.ok ? 'border-emerald-500/35' : 'border-slate-800'}">
+        <span class="mt-0.5 w-4 h-4 rounded-full flex items-center justify-center shrink-0 text-[10px] font-bold ${item.ok ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-500'}">
+          ${item.ok ? '✓' : '•'}
+        </span>
+        <div>
+          <div class="font-semibold ${item.ok ? 'text-slate-100' : 'text-slate-400'}">${item.title}</div>
+          <div class="text-[11px] text-slate-400 mt-0.5">${item.desc}</div>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  // Simulator Readout & Dynamic What-If Presets (PART-1: ハードコード価格・ラベル撤去)
+  const latestConfirmed = getLatestConfirmedBar(state.data);
+  const liveBasePrice = latestConfirmed ? latestConfirmed.c : smc.curPrice;
+  lastWhatIf = computeWhatIfPresets(smc, state.data, liveBasePrice);
+
+  document.querySelectorAll('.sim-preset-btn').forEach(btn => {
+    const key = btn.dataset.simPreset;
+    if (lastWhatIf.presets[key]) {
+      btn.textContent = lastWhatIf.presets[key].label;
+    }
+  });
+  const simSlider = document.getElementById('simPriceSlider');
+  if (simSlider) {
+    simSlider.min = String(lastWhatIf.slider.min);
+    simSlider.max = String(lastWhatIf.slider.max);
+    if (!state.isSimulating) {
+      simSlider.value = String(Math.round(liveBasePrice));
+    }
+  }
+  const tickIds = ['simTickMin', 'simTickLow', 'simTickHigh', 'simTickMax'];
+  tickIds.forEach((id, idx) => {
+    const el = document.getElementById(id);
+    if (el && lastWhatIf.slider.ticks[idx]) {
+      el.textContent = lastWhatIf.slider.ticks[idx];
+    }
+  });
+
+  setTxt('simPriceDisplay', fmtNum(smc.curPrice));
+  const simTag = document.getElementById('simModeTag');
+  if (simTag) {
+    simTag.textContent = state.isSimulating ? 'SIM' : 'LIVE';
+    simTag.className = state.isSimulating
+      ? 'text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-semibold'
+      : 'text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300';
+  }
+  setTxt(
+    'simEventSummary',
+    `想定価格 ${fmtNum(smc.curPrice)} 円時点：方向判定は「${smc.bias.label} (${fmtSigned(smc.bias.score, 0)})」、${pd.name}の ${fmtNum(pd.pct, 1)}% (${pd.zone}) に位置。最優先ターゲットは ${pDol.name} (${fmtNum(pDol.price)}) です。`
+  );
+
+  // Render Chart + Viewport Controls + Readout
+  renderChartOnly();
+
+  // Render Scanner Tab
+  renderScanner(smc);
+
+  // Render NG Entry Guard (Killzone Tab)
+  renderNgGuard(smc);
+}
+
+function renderScanner(smc) {
+  const rows = [];
+  // Key Levels
+  Object.values(smc.keyLevels).forEach(k => {
+    rows.push({
+      cat: 'key', badge: 'KEY LIQ', badgeCls: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+      name: k.label, date: k.date, levelText: fmtNum(k.price),
+      dist: k.price - smc.curPrice,
+      status: k.swept ? 'スイープ済' : '未消化（ターゲット候補）',
+      note: k.swept ? '損切り吸収後の反転・利確反応に注意' : 'アルゴリズムが強く意識する特別Liquidity'
+    });
+  });
+  // FVGs
+  smc.fvgs.slice().reverse().forEach(f => {
+    rows.push({
+      cat: 'fvg', badge: f.type === 'Bullish FVG' ? 'BULL FVG' : 'BEAR FVG',
+      badgeCls: f.type === 'Bullish FVG' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' : 'bg-rose-500/15 text-rose-300 border-rose-500/35',
+      name: `${f.type} (CE ${fmtNum(f.ce)})`, date: f.date,
+      levelText: `${fmtNum(f.bottom)} 〜 ${fmtNum(f.top)}`,
+      dist: f.ce - smc.curPrice,
+      status: `${f.status} (${Math.round(f.fillPct)}%)`,
+      note: f.status === '全埋め' ? '均衡完了済' : '未解消の不均衡。上位足サポレジ/磁石として機能'
+    });
+  });
+  // Immediate Rebalance
+  smc.irs.slice(-5).reverse().forEach(r => {
+    rows.push({
+      cat: 'ir', badge: r.type,
+      badgeCls: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
+      name: `日足 ${r.type} (3本目検証: ${r.testDate})`, date: r.date,
+      levelText: fmtNum(r.price),
+      dist: r.price - smc.curPrice,
+      status: r.broken ? '突破/無効化' : (r.held ? '精密反応・有効' : '形成中'),
+      note: r.type === 'Bearish IR' ? '直前足安値が3本目のレジスタンスとして機能' : '直前足高値が3本目のサポートとして機能'
+    });
+  });
+  // Swings
+  smc.swings.slice().reverse().forEach(s => {
+    rows.push({
+      cat: 'liquidity', badge: s.type,
+      badgeCls: s.type === 'BSL' ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35' : 'bg-pink-500/15 text-pink-300 border-pink-500/35',
+      name: `${s.type === 'BSL' ? 'Swing High (買いストップ)' : 'Swing Low (売りストップ)'}`,
+      date: s.date, levelText: fmtNum(s.price),
+      dist: s.price - smc.curPrice,
+      status: s.swept ? (s.isShallow ? 'Shallow Run (浅い)' : 'スイープ済') : '未消化',
+      note: s.isShallow ? '浅いスイープはEqual High/Low同等で再アタック警戒' : (s.swept ? '流動性回収済' : '未回収の流動性プール')
+    });
+  });
+
+  const filtered = state.scanFilter === 'all' ? rows : rows.filter(r => r.cat === state.scanFilter);
+  const tbody = document.getElementById('scannerTableBody');
+  if (tbody) {
+    tbody.innerHTML = filtered.map(r => {
+      const distPct = (r.dist / smc.curPrice) * 100;
+      const distCls = r.dist >= 0 ? 'text-emerald-400' : 'text-rose-400';
+      return `
+        <tr class="hover:bg-slate-900/50 transition">
+          <td class="py-2.5 px-3"><span class="text-[10px] font-semibold px-2 py-0.5 rounded border ${r.badgeCls}">${r.badge}</span></td>
+          <td class="py-2.5 px-3 font-medium text-slate-200">${r.name}</td>
+          <td class="py-2.5 px-3 font-mono-num text-slate-400">${r.date}</td>
+          <td class="py-2.5 px-3 font-mono-num text-right text-slate-100">${r.levelText}</td>
+          <td class="py-2.5 px-3 font-mono-num text-right ${distCls}">${fmtSigned(r.dist, 0)} (${fmtSigned(distPct)}%)</td>
+          <td class="py-2.5 px-3 text-slate-300">${r.status}</td>
+          <td class="py-2.5 px-3 text-slate-400">${r.note}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  // EQH/EQL Box
+  const eqBox = document.getElementById('eqDetectorBox');
+  if (eqBox) {
+    if (smc.eqPools.length === 0) {
+      eqBox.innerHTML = '<div class="text-slate-400">現在データ範囲内で0.25%以内のEqual High/Lowは検出されていません。</div>';
+    } else {
+      eqBox.innerHTML = smc.eqPools.slice(-10).reverse().map(eq => `
+        <div class="p-2.5 rounded-lg bg-slate-900/70 border border-rose-500/30 flex items-center justify-between gap-2">
+          <div>
+            <div class="font-bold text-rose-300">${eq.type} 検出 (${eq.dates})</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">2点差わずか ${fmtNum(eq.diff)} 円。単一Liquidityより強い磁石として機能。</div>
+          </div>
+          <div class="font-mono-num font-bold text-slate-100 shrink-0">${fmtNum(eq.price)}</div>
+        </div>
+      `).join('');
+    }
+  }
+
+  // Multi-range PD Box
+  const pdBox = document.getElementById('multiRangePdBox');
+  if (pdBox) {
+    pdBox.innerHTML = Object.values(smc.pdRanges).map(p => `
+      <div class="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1">
+        <div class="flex items-center justify-between">
+          <span class="font-semibold text-slate-200">${p.name}</span>
+          <span class="font-mono-num font-bold ${p.zone === 'Premium' ? 'text-rose-400' : 'text-emerald-400'}">${fmtNum(p.pct, 1)}% (${p.zone})</span>
+        </div>
+        <div class="grid grid-cols-3 gap-2 text-[11px] font-mono-num text-slate-400">
+          <span>Eq: <strong class="text-slate-200">${fmtNum(p.eq, 0)}</strong></span>
+          <span>売OTE: <strong class="text-rose-300">${fmtNum(p.bearOteLow, 0)}〜${fmtNum(p.bearOteHigh, 0)}</strong></span>
+          <span>買OTE: <strong class="text-emerald-300">${fmtNum(p.bullOteLow, 0)}〜${fmtNum(p.bullOteHigh, 0)}</strong></span>
+        </div>
+      </div>
+    `).join('');
+  }
+}
+
+function renderNgGuard(smc) {
+  const verdictEl = document.getElementById('ngGuardVerdict');
+  if (!verdictEl) return;
+  const pd = smc.activePd;
+  const warnings = [];
+  if (state.planDirection === 'long') {
+    if (pd.zone === 'Premium') warnings.push(`【NG警告】現在地は ${pd.name} の Premium(${fmtNum(pd.pct, 1)}%) です。Premiumでの追っかけロングはアルゴリズムの売り養分になりやすい高リスク行動です。`);
+    if (smc.bias.score <= -20) warnings.push(`【逆行注意】アルゴリズム方向想定が Bearish(${fmtSigned(smc.bias.score, 0)}) です。pwLow(${fmtNum(smc.keyLevels.pwLow.price)})スイープや下位足MSシフト確認前の飛び乗りロングは危険です。`);
+    if (smc.recentBearIr && !smc.recentBearIr.broken && smc.curPrice < smc.recentBearIr.price) {
+      warnings.push(`【上位足IR】日足Bearish IR(${fmtNum(smc.recentBearIr.price)})が頭上に控えています。`);
+    }
+    if (smc.activeUnfilledBearFvg && smc.curPrice >= smc.activeUnfilledBearFvg.ce && smc.curPrice <= smc.activeUnfilledBearFvg.top) {
+      warnings.push(`【上位足FVGレジスタンス】日足Bearish FVGの50%(CE ${fmtNum(smc.activeUnfilledBearFvg.ce)})以上まで到達しており、急反落リスクが高い帯域です。`);
+    }
+  } else {
+    if (pd.zone === 'Discount') warnings.push(`【NG警告】現在地は ${pd.name} の Discount(${fmtNum(pd.pct, 1)}%) です。Discountでの追っかけショートは遅すぎる典型的なNGエントリーです。`);
+    if (smc.bias.score >= 20) warnings.push(`【逆行注意】アルゴリズム方向想定が Bullish(${fmtSigned(smc.bias.score, 0)}) です。pwHigh(${fmtNum(smc.keyLevels.pwHigh.price)})スイープや下位足MSシフト確認前の逆張りショートは危険です。`);
+    if (smc.recentBullIr && !smc.recentBullIr.broken && smc.curPrice > smc.recentBullIr.price) {
+      warnings.push(`【上位足IR】日足Bullish IR(${fmtNum(smc.recentBullIr.price)})が直下のサポートとして控えています。`);
+    }
+    if (smc.activeUnfilledBullFvg && smc.curPrice <= smc.activeUnfilledBullFvg.ce && smc.curPrice >= smc.activeUnfilledBullFvg.bottom) {
+      warnings.push(`【上位足FVGサポート】日足Bullish FVGの50%(CE ${fmtNum(smc.activeUnfilledBullFvg.ce)})以下まで到達しており、急反転リスクが高い帯域です。`);
+    }
+  }
+
+  if (warnings.length > 0) {
+    verdictEl.className = 'rounded-lg p-3 border border-rose-500/45 bg-rose-950/30 text-rose-200 text-xs space-y-1.5 leading-relaxed';
+    verdictEl.innerHTML = warnings.map(w => `<div>• ${w}</div>`).join('');
+  } else {
+    verdictEl.className = 'rounded-lg p-3 border border-emerald-500/45 bg-emerald-950/30 text-emerald-200 text-xs leading-relaxed';
+    verdictEl.textContent = `✓ 現在地は ${state.planDirection === 'long' ? 'ロング' : 'ショート'} 検討における致命的なNG条件（P/D逆行・主要IR衝突）には該当していません。Killzone内の下位足FVG/MSシフトを待ってください。`;
+  }
+}
+
+function renderChecklist() {
+  const container = document.getElementById('disciplineChecklist');
+  if (!container) return;
+  let checkedCount = 0;
+  container.innerHTML = CHECKLIST_ITEMS.map(item => {
+    const checked = Boolean(state.checklist[item.id]);
+    if (checked) checkedCount++;
+    return `
+      <label class="flex items-start gap-2.5 p-2 rounded-lg bg-slate-900/70 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+        <input type="checkbox" data-chk="${item.id}" ${checked ? 'checked' : ''} class="mt-0.5 rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-0" />
+        <span class="text-xs ${checked ? 'text-slate-400 line-through' : 'text-slate-200'}">${item.text}</span>
+      </label>
+    `;
+  }).join('');
+  const progress = document.getElementById('checklistProgress');
+  if (progress) progress.textContent = `${checkedCount} / ${CHECKLIST_ITEMS.length}`;
+}
+
+function resetViewportForData(preferredCount = DEFAULT_VIEW_COUNT) {
+  const next = resetViewportToLatest(state.data.length, preferredCount);
+  state.viewStart = next.viewStart;
+  state.viewCount = next.viewCount;
+  state.hoverIdx = null;
+}
+
+// ==================== EVENT WIRING ====================
+function setupEvents() {
+  // Tab switching
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.tab;
+      state.activeTab = tab;
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+      ['overview', 'scanner', 'killzone', 'data'].forEach(v => {
+        const el = document.getElementById(`view-${v}`);
+        if (el) el.classList.toggle('hidden', v !== tab);
+      });
+      if (tab === 'overview') {
+        setTimeout(() => renderChartOnly(), 20);
+      }
+    });
+  });
+
+  // P/D Anchor Select
+  const pdSelect = document.getElementById('pdAnchorSelect');
+  if (pdSelect) {
+    pdSelect.addEventListener('change', (e) => {
+      state.pdAnchor = e.target.value;
+      renderAll();
+    });
+  }
+
+  // Layer Toggles
+  document.querySelectorAll('[data-layer]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.layer;
+      state.layers[key] = !state.layers[key];
+      btn.classList.toggle('active', state.layers[key]);
+      renderChartOnly();
+    });
+  });
+
+  // Body-only Institutional Liquidity Toggle
+  const btnBodyOnly = document.getElementById('btnBodyOnly');
+  if (btnBodyOnly) {
+    btnBodyOnly.addEventListener('click', (e) => {
+      state.bodyOnly = !state.bodyOnly;
+      e.currentTarget.classList.toggle('active', state.bodyOnly);
+      showToast(state.bodyOnly ? 'ヒゲ非表示（Institutional Liquidity）モード ON' : '通常ローソク足表示に戻しました');
+      renderAll();
+    });
+  }
+
+  // Chart Viewport Controls (表示本数・ズーム・スクロール分離 / PART-4)
+  document.querySelectorAll('[data-view-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.viewPreset;
+      const count = preset === 'all' ? state.data.length : Number(preset);
+      resetViewportForData(count);
+      renderChartOnly();
+    });
+  });
+
+  const btnZoomIn = document.getElementById('btnZoomIn');
+  if (btnZoomIn) {
+    btnZoomIn.addEventListener('click', () => {
+      const next = zoomViewport(state.data.length, state.viewStart, state.viewCount, 0.75, 1);
+      state.viewStart = next.viewStart;
+      state.viewCount = next.viewCount;
+      renderChartOnly();
+    });
+  }
+  const btnZoomOut = document.getElementById('btnZoomOut');
+  if (btnZoomOut) {
+    btnZoomOut.addEventListener('click', () => {
+      const next = zoomViewport(state.data.length, state.viewStart, state.viewCount, 1.35, 1);
+      state.viewStart = next.viewStart;
+      state.viewCount = next.viewCount;
+      renderChartOnly();
+    });
+  }
+  const btnPanLatest = document.getElementById('btnPanLatest');
+  if (btnPanLatest) {
+    btnPanLatest.addEventListener('click', () => {
+      const next = resetViewportToLatest(state.data.length, state.viewCount);
+      state.viewStart = next.viewStart;
+      state.viewCount = next.viewCount;
+      renderChartOnly();
+    });
+  }
+  const panSlider = document.getElementById('chartPanSlider');
+  if (panSlider) {
+    panSlider.addEventListener('input', (e) => {
+      state.viewStart = Number(e.target.value);
+      renderChartOnly();
+    });
+  }
+
+  // What-If Slider
+  const slider = document.getElementById('simPriceSlider');
+  if (slider) {
+    slider.addEventListener('input', (e) => {
+      state.simPrice = Number(e.target.value);
+      state.isSimulating = true;
+      renderAll();
+    });
+  }
+
+  // What-If Presets (PART-1: computeWhatIfPresets の動的算出値を使用)
+  document.querySelectorAll('.sim-preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const p = btn.dataset.simPreset;
+      const liveBar = getLatestConfirmedBar(state.data);
+      const livePrice = liveBar ? liveBar.c : state.data[state.data.length - 1].c;
+      const whatIf = lastWhatIf || (lastSmc ? computeWhatIfPresets(lastSmc, state.data, livePrice) : null);
+      if (p === 'live') {
+        state.isSimulating = false;
+        state.simPrice = livePrice;
+      } else if (whatIf && whatIf.presets[p]) {
+        state.isSimulating = true;
+        state.simPrice = whatIf.presets[p].price;
+      }
+      if (slider) slider.value = String(Math.round(state.simPrice));
+      renderAll();
+    });
+  });
+
+  // Canvas Mouse Hover Crosshair, Wheel Zoom, and Drag Pan
+  const canvas = document.getElementById('smcChartCanvas');
+  if (canvas) {
+    canvas.addEventListener('mousedown', (e) => {
+      if (!chartMeta || state.data.length <= state.viewCount) return;
+      isDraggingChart = true;
+      dragStartX = e.clientX;
+      dragStartViewStart = state.viewStart;
+    });
+
+    window.addEventListener('mouseup', () => {
+      isDraggingChart = false;
+    });
+
+    canvas.addEventListener('mousemove', (e) => {
+      if (!chartMeta) return;
+      if (isDraggingChart) {
+        const dx = e.clientX - dragStartX;
+        const deltaBars = -Math.round(dx / Math.max(chartMeta.stepX, 2));
+        const next = panViewport(state.data.length, dragStartViewStart, state.viewCount, deltaBars);
+        if (next.viewStart !== state.viewStart) {
+          state.viewStart = next.viewStart;
+          renderChartOnly();
+        }
+        return;
+      }
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const localIdx = Math.floor((mx - chartMeta.pad.left) / chartMeta.stepX);
+      if (localIdx >= 0 && localIdx < chartMeta.n) {
+        const origIdx = chartMeta.start + localIdx;
+        if (origIdx !== state.hoverIdx) {
+          state.hoverIdx = origIdx;
+          renderChartOnly();
+        }
+      }
+    });
+
+    canvas.addEventListener('mouseleave', () => {
+      isDraggingChart = false;
+      if (state.hoverIdx !== null) {
+        state.hoverIdx = null;
+        renderChartOnly();
+      }
+    });
+
+    canvas.addEventListener('wheel', (e) => {
+      if (!chartMeta) return;
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const ratio = (mx - chartMeta.pad.left) / Math.max(chartMeta.plotW, 1);
+      const factor = e.deltaY < 0 ? 0.82 : 1.22;
+      const next = zoomViewport(state.data.length, state.viewStart, state.viewCount, factor, ratio);
+      state.viewStart = next.viewStart;
+      state.viewCount = next.viewCount;
+      renderChartOnly();
+    }, { passive: false });
+  }
+
+  // Scanner Filters
+  document.querySelectorAll('.scan-filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.scanFilter = btn.dataset.scanFilter;
+      document.querySelectorAll('.scan-filter-btn').forEach(b => b.classList.toggle('active', b.dataset.scanFilter === state.scanFilter));
+      if (lastSmc) renderScanner(lastSmc);
+    });
+  });
+
+  // Plan Direction (NG Guard)
+  const btnPlanLong = document.getElementById('btnPlanLong');
+  const btnPlanShort = document.getElementById('btnPlanShort');
+  if (btnPlanLong && btnPlanShort) {
+    btnPlanLong.addEventListener('click', () => {
+      state.planDirection = 'long';
+      btnPlanLong.className = 'px-3 py-2 rounded-lg border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 text-xs font-bold transition';
+      btnPlanShort.className = 'px-3 py-2 rounded-lg border border-slate-700 bg-slate-900 text-slate-400 text-xs font-bold transition';
+      if (lastSmc) renderNgGuard(lastSmc);
+    });
+    btnPlanShort.addEventListener('click', () => {
+      state.planDirection = 'short';
+      btnPlanShort.className = 'px-3 py-2 rounded-lg border border-rose-500/50 bg-rose-500/15 text-rose-300 text-xs font-bold transition';
+      btnPlanLong.className = 'px-3 py-2 rounded-lg border border-slate-700 bg-slate-900 text-slate-400 text-xs font-bold transition';
+      if (lastSmc) renderNgGuard(lastSmc);
+    });
+  }
+
+  // Discipline Checklist Delegation
+  const checklistEl = document.getElementById('disciplineChecklist');
+  if (checklistEl) {
+    checklistEl.addEventListener('change', (e) => {
+      if (e.target.dataset.chk) {
+        state.checklist[e.target.dataset.chk] = e.target.checked;
+        try { localStorage.setItem('nk225_smc_chk', JSON.stringify(state.checklist)); } catch (_) {}
+        renderChecklist();
+      }
+    });
+  }
+
+  // Add Single Bar
+  const btnAddBar = document.getElementById('btnAddBar');
+  if (btnAddBar) {
+    btnAddBar.addEventListener('click', () => {
+      const date = document.getElementById('inDate').value.trim();
+      const o = parseFloat(document.getElementById('inOpen').value);
+      const h = parseFloat(document.getElementById('inHigh').value);
+      const l = parseFloat(document.getElementById('inLow').value);
+      const c = parseFloat(document.getElementById('inClose').value);
+      if (!date || !Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c)) {
+        showToast('日付と始値・高値・安値・終値をすべて正しく入力してください', 'error');
+        return;
+      }
+      if (h < Math.max(o, c) || l > Math.min(o, c)) {
+        showToast('高値/安値の整合性が取れていません', 'error');
+        return;
+      }
+      state.data.push({ date, o, h, l, c });
+      state.isSimulating = false;
+      state.simPrice = c;
+      state.lastSyncText = `${date} (手動追加)`;
+      resetViewportForData(state.viewCount);
+      if (slider) slider.value = String(Math.round(c));
+      showToast(`${date} のローソク足を追加しSMCを再計算しました`);
+      renderAll();
+    });
+  }
+
+  // Bulk CSV/JSON Import
+  const btnImportBulk = document.getElementById('btnImportBulk');
+  if (btnImportBulk) {
+    btnImportBulk.addEventListener('click', () => {
+      const raw = document.getElementById('bulkDataInput').value.trim();
+      if (!raw) {
+        showToast('CSVまたはJSONデータを入力してください', 'error');
+        return;
+      }
+      try {
+        let parsed = [];
+        if (raw.startsWith('[')) {
+          const arr = JSON.parse(raw);
+          parsed = arr.map(x => {
+            const bar = {
+              date: String(x.date || x.Date),
+              o: Number(x.o ?? x.open ?? x.Open),
+              h: Number(x.h ?? x.high ?? x.High),
+              l: Number(x.l ?? x.low ?? x.Low),
+              c: Number(x.c ?? x.close ?? x.Close)
+            };
+            if (x.provisional === true) bar.provisional = true;
+            return bar;
+          });
+        } else {
+          const lines = raw.split(/\r?\n/).filter(line => line.trim());
+          for (const line of lines) {
+            const parts = line.split(/[,\t]/).map(s => s.trim());
+            if (parts.length >= 5 && !isNaN(Number(parts[1]))) {
+              parsed.push({
+                date: parts[0],
+                o: Number(parts[1]),
+                h: Number(parts[2]),
+                l: Number(parts[3]),
+                c: Number(parts[4])
+              });
+            }
+          }
+        }
+        parsed = parsed.filter(d => d.date && Number.isFinite(d.o) && Number.isFinite(d.h) && Number.isFinite(d.l) && Number.isFinite(d.c));
+        if (parsed.length < 5) {
+          showToast('SMC構造の検出には最低5営業日以上の有効なOHLCデータが必要です', 'error');
+          return;
+        }
+        state.data = parsed;
+        state.isSimulating = false;
+        const latestConfirmed = getLatestConfirmedBar(parsed);
+        state.simPrice = latestConfirmed.c;
+        state.lastSyncText = `${parsed[parsed.length - 1].date} (手動取込)`;
+        resetViewportForData(DEFAULT_VIEW_COUNT);
+        if (slider) slider.value = String(Math.round(state.simPrice));
+        showToast(`${parsed.length}日分のデータを読み込み、SMCを再計算しました`);
+        renderAll();
+      } catch (err) {
+        showToast('データの解析に失敗しました。形式を確認してください', 'error');
+      }
+    });
+  }
+
+  // Reset to Initial Verified Data
+  const btnResetData = document.getElementById('btnResetData');
+  if (btnResetData) {
+    btnResetData.addEventListener('click', () => {
+      state.data = INITIAL_NIKKEI_DATA.map(d => ({ ...d }));
+      state.isSimulating = false;
+      state.simPrice = state.data[state.data.length - 1].c;
+      state.lastSyncText = '';
+      resetViewportForData(DEFAULT_VIEW_COUNT);
+      if (slider) {
+        slider.value = String(Math.round(state.simPrice));
+      }
+      showToast('初期実データ（2026/11/02〜12/07）へ復元しました');
+      renderAll();
+    });
+  }
+
+  // Export JSON to Clipboard
+  const btnExportJson = document.getElementById('btnExportJson');
+  if (btnExportJson) {
+    btnExportJson.addEventListener('click', () => {
+      const text = JSON.stringify(state.data, null, 2);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast('JSONデータをクリップボードにコピーしました')).catch(() => fallbackCopy(text));
+      } else {
+        fallbackCopy(text);
+      }
+    });
+  }
+
+  window.addEventListener('resize', () => {
+    if (state.activeTab === 'overview') renderChartOnly();
+  });
+}
+
+function setupSyncEvents() {
+  const inUrl = document.getElementById('inFeedUrl');
+  const chkAuto = document.getElementById('chkAutoFetch');
+  if (inUrl) inUrl.value = state.feedUrl;
+  if (chkAuto) chkAuto.checked = state.autoFetch;
+
+  const onDataLoaded = () => {
+    resetViewportForData(DEFAULT_VIEW_COUNT);
+    renderAll();
+  };
+
+  const btnSaveAndFetch = document.getElementById('btnSaveAndFetch');
+  if (btnSaveAndFetch) {
+    btnSaveAndFetch.addEventListener('click', () => {
+      state.feedUrl = (document.getElementById('inFeedUrl').value || '').trim();
+      state.autoFetch = document.getElementById('chkAutoFetch').checked;
+      try {
+        localStorage.setItem('nk225_smc_feed_url', state.feedUrl);
+        localStorage.setItem('nk225_smc_auto_fetch', state.autoFetch ? '1' : '0');
+      } catch (_) {}
+      fetchRemoteFeed(state, { onDataLoaded }, false);
+    });
+  }
+
+  if (chkAuto) {
+    chkAuto.addEventListener('change', (e) => {
+      state.autoFetch = e.target.checked;
+      try {
+        localStorage.setItem('nk225_smc_auto_fetch', state.autoFetch ? '1' : '0');
+      } catch (_) {}
+      showToast(state.autoFetch ? '起動時の自動データ取得をONにしました' : '起動時の自動データ取得をOFFにしました');
+    });
+  }
+
+  const btnHeaderSync = document.getElementById('btnHeaderSync');
+  if (btnHeaderSync) {
+    btnHeaderSync.addEventListener('click', () => {
+      fetchRemoteFeed(state, { onDataLoaded }, false);
+    });
+  }
+}
+
+// ==================== INIT ====================
+export function initApp() {
+  restoreSettingsFromStorage(state, typeof localStorage !== 'undefined' ? localStorage : null);
+
+  if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
+    window.lucide.createIcons();
+  }
+  setupEvents();
+  setupSyncEvents();
+  renderChecklist();
+  updateClocksAndKillzones(state);
+  setInterval(() => updateClocksAndKillzones(state), 1000);
+  renderAll();
+  if (state.autoFetch && state.feedUrl) {
+    fetchRemoteFeed(state, {
+      onDataLoaded: () => {
+        resetViewportForData(DEFAULT_VIEW_COUNT);
+        renderAll();
+      }
+    }, true);
+  }
+}
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  window.addEventListener('DOMContentLoaded', initApp);
+}
