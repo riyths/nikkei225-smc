@@ -1069,7 +1069,7 @@ function renderScanner(smc) {
       date: s.date, levelText: fmtNum(s.price),
       dist: s.price - smc.curPrice,
       status: s.swept ? (s.isShallow ? 'Shallow Run (浅い)' : 'スイープ済') : '未消化',
-      note: s.isShallow ? '浅いスイープはEqual High/Low同等で再アタック警戒' : (s.swept ? '流動性回収済' : '未回収の流動性プール')
+      note: s.isShallow ? '水準超過幅0.25%未満の浅いスイープ（再アタック優位性は日経日足では未確認）' : (s.swept ? '流動性回収済' : '未回収の流動性プール')
     });
   });
 
