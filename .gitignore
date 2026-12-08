@@ -1,0 +1,25 @@
+# 環境変数・シークレット（APIキー / トークン等は絶対にコミットしない）
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# 注: nikkei225.json は GitHub Actions がコミットする公開データのため ignore しない

@@ -1,0 +1,2172 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>日経平均 SMC 上下方向想定エンジン &amp; ダッシュボード</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+    :root {
+      color-scheme: dark;
+    }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Hiragino Kaku Gothic ProN', 'Yu Gothic', sans-serif;
+      background-color: #060913;
+      color: #e2e8f0;
+      overflow-x: hidden;
+    }
+    .font-mono-num {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .panel {
+      background: linear-gradient(180deg, rgba(15, 23, 42, 0.92) 0%, rgba(11, 17, 32, 0.96) 100%);
+      border: 1px solid rgba(51, 65, 85, 0.55);
+    }
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.14);
+      color: #38bdf8;
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+    .chip-toggle {
+      transition: all 0.15s ease;
+    }
+    .chip-toggle.active {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: rgba(56, 189, 248, 0.6);
+      color: #e0f2fe;
+    }
+    input[type="range"] {
+      accent-color: #38bdf8;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0b1120;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-sky-500/30 selection:text-sky-200">
+  <!-- Toast Container -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- Top Header -->
+  <header class="sticky top-0 z-30 border-b border-slate-800/80 bg-[#060913]/90 backdrop-blur-md">
+    <div class="max-w-[1440px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-sky-500/25 to-indigo-500/25 border border-sky-400/35 flex items-center justify-center shrink-0">
+          <i data-lucide="radar" class="w-5 h-5 text-sky-400"></i>
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <h1 class="text-sm sm:text-base font-bold tracking-tight text-slate-100 truncate">日経平均 SMC 方向想定エンジン</h1>
+            <span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-300 border border-sky-500/30">ICT / yuki.world 準拠</span>
+          </div>
+          <p class="text-[11px] text-slate-400 truncate">IPDA アルゴリズム基本3原則（Liquidity・FVG/IR・Premium/Discount）＋ Killzone 時間軸分析</p>
+        </div>
+      </div>
+
+      <!-- Live Price & Session Pill -->
+      <div class="flex items-center gap-3 flex-wrap">
+        <div class="flex items-center gap-2.5 px-3 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800">
+          <span class="text-[11px] text-slate-400 font-medium">NI225</span>
+          <span id="hdrPrice" class="font-mono-num text-sm sm:text-base font-bold text-white">59,756.85</span>
+          <span id="hdrDiff" class="font-mono-num text-xs font-semibold text-rose-400">-187.88 (-0.31%)</span>
+        </div>
+        <div id="hdrKillzoneBadge" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-medium">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span id="hdrKillzoneText">Asian Killzone</span>
+        </div>
+        <button id="btnHeaderSync" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-sky-300 transition" title="設定された公開JSON URLから最新データを取得">
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+          <span id="hdrSyncLabel">同期</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <div class="max-w-[1440px] mx-auto px-4 sm:px-6 pb-2.5 flex items-center justify-between gap-3 overflow-x-auto">
+      <nav class="flex items-center gap-1.5 shrink-0" role="tablist">
+        <button id="tab-overview" data-tab="overview" class="tab-btn active flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-transparent text-xs sm:text-sm font-medium text-slate-400 hover:text-slate-200 transition">
+          <i data-lucide="candlestick-chart" class="w-4 h-4"></i>
+          <span>バイアス想定 &amp; チャート</span>
+        </button>
+        <button id="tab-scanner" data-tab="scanner" class="tab-btn flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-transparent text-xs sm:text-sm font-medium text-slate-400 hover:text-slate-200 transition">
+          <i data-lucide="layers" class="w-4 h-4"></i>
+          <span>SMC要素スキャナー</span>
+        </button>
+        <button id="tab-killzone" data-tab="killzone" class="tab-btn flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-transparent text-xs sm:text-sm font-medium text-slate-400 hover:text-slate-200 transition">
+          <i data-lucide="clock" class="w-4 h-4"></i>
+          <span>キルゾーン &amp; 規律チェック</span>
+        </button>
+        <button id="tab-data" data-tab="data" class="tab-btn flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-transparent text-xs sm:text-sm font-medium text-slate-400 hover:text-slate-200 transition">
+          <i data-lucide="database" class="w-4 h-4"></i>
+          <span>データ取込 &amp; ルール準拠</span>
+        </button>
+      </nav>
+      <div class="hidden md:flex items-center gap-2 text-[11px] text-slate-400 shrink-0">
+        <span>基準日時:</span>
+        <span id="dataAsOfLabel" class="font-mono-num text-slate-300">2026-12-07 12:35 JST</span>
+        <span class="text-slate-600">|</span>
+        <span>日経VI: <strong class="font-mono-num text-amber-300">35.88</strong></span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="max-w-[1440px] mx-auto px-4 sm:px-6 py-5">
+
+    <!-- ==================== VIEW 1: OVERVIEW & CHART ==================== -->
+    <section id="view-overview" class="space-y-5">
+      <!-- Top KPI Row: Directional Bias Engine Output -->
+      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+        <!-- Card 1: Overall Bias -->
+        <div class="panel rounded-xl p-4 flex flex-col justify-between">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium text-slate-400">アルゴリズム方向想定 (Bias)</span>
+            <span id="biasProgramBadge" class="text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 bg-rose-500/15 text-rose-300 border border-rose-500/35">Sell Program 優位</span>
+          </div>
+          <div class="mt-2.5 flex items-baseline gap-2.5">
+            <span id="biasLabel" class="text-2xl font-extrabold tracking-tight text-rose-400">Bearish</span>
+            <span id="biasScoreNum" class="font-mono-num text-sm font-semibold text-slate-300">-34 / 100</span>
+          </div>
+          <!-- Gauge Bar -->
+          <div class="mt-3">
+            <div class="relative h-2.5 rounded-full bg-slate-800 overflow-hidden">
+              <div class="absolute inset-y-0 left-1/2 w-0.5 bg-slate-500/80 z-10"></div>
+              <div id="biasBarFill" class="absolute inset-y-0 bg-rose-500 transition-all duration-300 rounded-full" style="left: 33%; width: 17%;"></div>
+            </div>
+            <div class="flex justify-between text-[10px] text-slate-500 mt-1 font-mono-num">
+              <span>-100 Bearish</span>
+              <span>0 Neutral</span>
+              <span>+100 Bullish</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 2: Draw on Liquidity (DOL) -->
+        <div class="panel rounded-xl p-4 flex flex-col justify-between">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium text-slate-400">最優先ターゲット (Draw on Liquidity)</span>
+            <i data-lucide="magnet" class="w-4 h-4 text-sky-400"></i>
+          </div>
+          <div class="mt-2">
+            <div id="dolPrimaryName" class="text-sm font-bold text-slate-100">pwLow / 日足Bullish FVG CE</div>
+            <div class="flex items-baseline gap-2 mt-1">
+              <span id="dolPrimaryPrice" class="font-mono-num text-xl font-bold text-sky-300">59,279.14</span>
+              <span id="dolPrimaryDist" class="font-mono-num text-xs text-rose-400">-477.71 (-0.80%)</span>
+            </div>
+          </div>
+          <div id="dolSecondaryNote" class="mt-2.5 pt-2 border-t border-slate-800/80 text-[11px] text-slate-400 truncate">
+            上方対抗磁石: pdHigh/pwHigh 62,157.84 (+4.02%)
+          </div>
+        </div>
+
+        <!-- Card 3: Premium / Discount Position -->
+        <div class="panel rounded-xl p-4 flex flex-col justify-between">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium text-slate-400">Premium / Discount 現在地</span>
+            <span id="pdZoneBadge" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">Discount</span>
+          </div>
+          <div class="mt-2 flex items-baseline gap-2">
+            <span id="pdPercentVal" class="font-mono-num text-2xl font-bold text-white">46.2%</span>
+            <span id="pdEqDiff" class="font-mono-num text-xs text-slate-400">Eq 60,025.99 比 -269.14</span>
+          </div>
+          <div class="mt-2.5 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
+            <span id="pdLegLabel" class="text-slate-400">基準: 11月レンジ (pmH→pmL)</span>
+            <span id="pdOteStatus" class="font-medium text-amber-300">OTE外</span>
+          </div>
+        </div>
+
+        <!-- Card 4: Immediate Rebalance & Key Sweep -->
+        <div class="panel rounded-xl p-4 flex flex-col justify-between">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium text-slate-400">直近の決定打 (IR / スイープ)</span>
+            <i data-lucide="zap" class="w-4 h-4 text-amber-400"></i>
+          </div>
+          <div class="mt-2 space-y-1">
+            <div id="irStatusTitle" class="text-sm font-bold text-amber-300">日足Bearish IR 反応中 (60,704.12)</div>
+            <div id="irStatusSub" class="text-[11px] text-slate-300 leading-relaxed">
+              12/07高値 60,737.57 で均衡タッチ後に反落。pdLow 59,748.54 を下方スイープ済。
+            </div>
+          </div>
+          <div class="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
+            <span class="text-slate-400">上位足支配</span>
+            <span id="htfDominanceLabel" class="font-semibold text-sky-300">日足FVG 58,738〜59,632</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Main Grid: Chart + Right Analysis Column -->
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        <!-- Left 8 cols: Interactive Candlestick Chart + What-If Simulator -->
+        <div class="xl:col-span-8 space-y-4">
+          <div class="panel rounded-xl p-4">
+            <!-- Chart Controls Bar -->
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800/80">
+              <div class="flex items-center gap-2 flex-wrap">
+                <h2 class="text-sm font-bold text-slate-100">日経平均 日足 SMC 構造チャート</h2>
+                <select id="pdAnchorSelect" class="bg-slate-900 border border-slate-700 text-xs text-slate-200 rounded-lg px-2.5 py-1 focus:outline-none focus:border-sky-500">
+                  <option value="monthly">P/D基準: 11月月足レンジ (63,615 → 56,437)</option>
+                  <option value="swing">P/D基準: 短期上昇波 (11/20 56,437 → 12/04 62,158)</option>
+                  <option value="weekly">P/D基準: 前週レンジ (12/04 62,158 → 11/30 59,279)</option>
+                </select>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <button data-layer="liquidity" class="chip-toggle active px-2.5 py-1 rounded-md border border-slate-700 text-[11px] font-medium text-slate-300">Liquidity</button>
+                <button data-layer="keyLevels" class="chip-toggle active px-2.5 py-1 rounded-md border border-slate-700 text-[11px] font-medium text-slate-300">pd/pw/pm</button>
+                <button data-layer="fvg" class="chip-toggle active px-2.5 py-1 rounded-md border border-slate-700 text-[11px] font-medium text-slate-300">FVG</button>
+                <button data-layer="ir" class="chip-toggle active px-2.5 py-1 rounded-md border border-slate-700 text-[11px] font-medium text-slate-300">IR</button>
+                <button data-layer="pd" class="chip-toggle active px-2.5 py-1 rounded-md border border-slate-700 text-[11px] font-medium text-slate-300">P/D &amp; OTE</button>
+                <button id="btnBodyOnly" class="chip-toggle px-2.5 py-1 rounded-md border border-slate-700 text-[11px] font-medium text-slate-300" title="Institutional Liquidity: ヒゲを非表示にして始値/終値ベースのリクイディティを確認">ヒゲ非表示</button>
+              </div>
+            </div>
+
+            <!-- Hover Readout Bar -->
+            <div id="chartReadout" class="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 text-[11px] font-mono-num text-slate-400">
+              <span>日付: <strong id="roDate" class="text-slate-200">2026-12-07</strong></span>
+              <span>始: <strong id="roO" class="text-slate-200">60,407.23</strong></span>
+              <span>高: <strong id="roH" class="text-emerald-300">60,737.57</strong></span>
+              <span>安: <strong id="roL" class="text-rose-300">59,328.76</strong></span>
+              <span>終: <strong id="roC" class="text-white">59,756.85</strong></span>
+              <span id="roTag" class="text-sky-300"></span>
+            </div>
+
+            <!-- Canvas Container -->
+            <div class="relative w-full h-[380px] sm:h-[430px] rounded-lg bg-[#070b14] border border-slate-800/70 overflow-hidden">
+              <canvas id="smcChartCanvas" class="w-full h-full block cursor-crosshair"></canvas>
+            </div>
+
+            <!-- Legend -->
+            <div class="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-400">
+              <span class="flex items-center gap-1.5"><span class="w-3 h-2 rounded-sm bg-emerald-500/30 border border-emerald-400/70"></span>Bullish FVG (未埋め/一部)</span>
+              <span class="flex items-center gap-1.5"><span class="w-3 h-2 rounded-sm bg-rose-500/30 border border-rose-400/70"></span>Bearish FVG</span>
+              <span class="flex items-center gap-1.5"><span class="w-3 h-0.5 bg-amber-400"></span>Immediate Rebalance (IR)</span>
+              <span class="flex items-center gap-1.5"><span class="w-3 h-0.5 bg-sky-400 border-t border-dashed border-sky-400"></span>pd/pw/pm Liquidity</span>
+              <span class="flex items-center gap-1.5"><span class="w-3 h-2 rounded-sm bg-purple-500/25 border border-purple-400/60"></span>OTE (0.62–0.79)</span>
+            </div>
+          </div>
+
+          <!-- What-If Price Simulator -->
+          <div class="panel rounded-xl p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div class="flex items-center gap-2">
+                <i data-lucide="sliders-horizontal" class="w-4 h-4 text-sky-400"></i>
+                <h3 class="text-sm font-bold text-slate-100">What-If 価格シミュレーター（上下シナリオ検証）</h3>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <button data-sim-preset="live" class="sim-preset-btn px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 border border-slate-700 transition">現在値 (59,757)</button>
+                <button data-sim-preset="pwLow" class="sim-preset-btn px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-medium text-rose-300 border border-rose-500/35 transition">pwLow割 (59,150)</button>
+                <button data-sim-preset="fvgBottom" class="sim-preset-btn px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-[11px] font-medium text-emerald-300 border border-emerald-500/35 transition">FVG全埋+OTE (58,550)</button>
+                <button data-sim-preset="irBreak" class="sim-preset-btn px-2.5 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 text-[11px] font-medium text-sky-300 border border-sky-500/35 transition">IR上抜 (60,850)</button>
+              </div>
+            </div>
+            <div class="flex flex-col sm:flex-row sm:items-center gap-4">
+              <div class="flex-1">
+                <input id="simPriceSlider" type="range" min="55800" max="64200" step="10" value="59757" class="w-full h-2 rounded-lg bg-slate-800 cursor-pointer" />
+                <div class="flex justify-between text-[10px] font-mono-num text-slate-500 mt-1">
+                  <span>55,800 (pmLow割)</span>
+                  <span>58,738 (FVG下限)</span>
+                  <span>60,704 (Bearish IR)</span>
+                  <span>64,200 (pmHigh超)</span>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0 bg-slate-900/90 border border-slate-700/80 rounded-lg px-3 py-2">
+                <span class="text-[11px] text-slate-400">想定価格</span>
+                <span id="simPriceDisplay" class="font-mono-num text-base font-bold text-sky-300">59,756.85</span>
+                <span id="simModeTag" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">LIVE</span>
+              </div>
+            </div>
+            <p id="simEventSummary" class="mt-2.5 text-xs text-slate-300 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2 leading-relaxed"></p>
+          </div>
+        </div>
+
+        <!-- Right 4 cols: Score Breakdown + Up/Down Scenarios + 3-in-1 Matrix -->
+        <div class="xl:col-span-4 space-y-4">
+          <!-- Score Breakdown -->
+          <div class="panel rounded-xl p-4">
+            <h3 class="text-sm font-bold text-slate-100 mb-3 flex items-center gap-2">
+              <i data-lucide="cpu" class="w-4 h-4 text-sky-400"></i>
+              <span>アルゴリズム3原則 スコア内訳</span>
+            </h3>
+            <div id="scoreBreakdownList" class="space-y-2.5"></div>
+          </div>
+
+          <!-- Dual Scenario Cards: Buy Program vs Sell Program -->
+          <div class="panel rounded-xl p-4 space-y-3">
+            <h3 class="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <i data-lucide="git-branch" class="w-4 h-4 text-sky-400"></i>
+              <span>上下シナリオ想定（Buy / Sell Program）</span>
+            </h3>
+
+            <!-- Bearish Scenario -->
+            <div id="bearishScenarioCard" class="rounded-lg p-3 bg-rose-950/25 border border-rose-500/35 space-y-1.5">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-rose-300 flex items-center gap-1.5">
+                  <i data-lucide="trending-down" class="w-3.5 h-3.5"></i> 下落想定 (Sell Program)
+                </span>
+                <span id="bearishProbTag" class="font-mono-num text-[11px] font-semibold px-2 py-0.5 rounded bg-rose-500/20 text-rose-200">優位</span>
+              </div>
+              <p id="bearishScenarioBody" class="text-xs text-slate-300 leading-relaxed"></p>
+              <div id="bearishInvalidation" class="text-[11px] font-mono-num text-rose-300/90 pt-1 border-t border-rose-500/20"></div>
+            </div>
+
+            <!-- Bullish Scenario -->
+            <div id="bullishScenarioCard" class="rounded-lg p-3 bg-emerald-950/25 border border-emerald-500/35 space-y-1.5">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                  <i data-lucide="trending-up" class="w-3.5 h-3.5"></i> 上昇想定 (Buy Program)
+                </span>
+                <span id="bullishProbTag" class="font-mono-num text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200">条件付</span>
+              </div>
+              <p id="bullishScenarioBody" class="text-xs text-slate-300 leading-relaxed"></p>
+              <div id="bullishInvalidation" class="text-[11px] font-mono-num text-emerald-300/90 pt-1 border-t border-emerald-500/20"></div>
+            </div>
+          </div>
+
+          <!-- 一石三鳥 Confluence Checklist -->
+          <div class="panel rounded-xl p-4">
+            <h3 class="text-sm font-bold text-slate-100 mb-2.5 flex items-center gap-2">
+              <i data-lucide="check-circle-2" class="w-4 h-4 text-amber-400"></i>
+              <span>「一石三鳥」コンフルエンス判定</span>
+            </h3>
+            <div id="confluenceList" class="space-y-2 text-xs"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: SMC ELEMENT SCANNER ==================== -->
+    <section id="view-scanner" class="hidden space-y-5">
+      <div class="panel rounded-xl p-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 class="text-base font-bold text-slate-100">SMC 検出要素スキャナー（全自動抽出）</h2>
+            <p class="text-xs text-slate-400 mt-0.5">日足OHLCデータから厳密なICT定義に基づき Liquidity・FVG・Immediate Rebalance・Key Level を抽出します。</p>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <button data-scan-filter="all" class="scan-filter-btn chip-toggle active px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-medium text-slate-300">すべて</button>
+            <button data-scan-filter="liquidity" class="scan-filter-btn chip-toggle px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-medium text-slate-300">Liquidity</button>
+            <button data-scan-filter="fvg" class="scan-filter-btn chip-toggle px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-medium text-slate-300">FVG</button>
+            <button data-scan-filter="ir" class="scan-filter-btn chip-toggle px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-medium text-slate-300">Immediate Rebalance</button>
+            <button data-scan-filter="key" class="scan-filter-btn chip-toggle px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-medium text-slate-300">pd / pw / pm</button>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr class="border-b border-slate-800 text-slate-400">
+                <th class="py-2.5 px-3 font-medium">種別</th>
+                <th class="py-2.5 px-3 font-medium">名称 / 構造</th>
+                <th class="py-2.5 px-3 font-medium">形成日</th>
+                <th class="py-2.5 px-3 font-medium text-right">価格帯 / 水準</th>
+                <th class="py-2.5 px-3 font-medium text-right">現在値からの距離</th>
+                <th class="py-2.5 px-3 font-medium">ステータス</th>
+                <th class="py-2.5 px-3 font-medium">アルゴリズム解釈</th>
+              </tr>
+            </thead>
+            <tbody id="scannerTableBody" class="divide-y divide-slate-800/60"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Equal High/Low & Institutional Liquidity Insights -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="panel rounded-xl p-4">
+          <h3 class="text-sm font-bold text-slate-100 mb-2 flex items-center gap-2">
+            <i data-lucide="magnet" class="w-4 h-4 text-rose-400"></i>
+            <span>Equal High / Equal Low &amp; Shallow Run 検知</span>
+          </h3>
+          <div id="eqDetectorBox" class="space-y-2 text-xs text-slate-300"></div>
+        </div>
+        <div class="panel rounded-xl p-4">
+          <h3 class="text-sm font-bold text-slate-100 mb-2 flex items-center gap-2">
+            <i data-lucide="ruler" class="w-4 h-4 text-purple-400"></i>
+            <span>マルチレンジ Premium / Discount・OTE 水準表</span>
+          </h3>
+          <div id="multiRangePdBox" class="space-y-2 text-xs"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: KILLZONE & DISCIPLINE ==================== -->
+    <section id="view-killzone" class="hidden space-y-5">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- Left 7 cols: Time & Killzone Timeline -->
+        <div class="lg:col-span-7 panel rounded-xl p-4 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-base font-bold text-slate-100">ICT Killzone 時間軸（Time First 原則）</h2>
+              <p class="text-xs text-slate-400 mt-0.5">「時間(Time)を考慮しない価格水準は無意味」— NY基準時間と日経225現物・先物の重なりを可視化</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <button id="btnDstWinter" class="chip-toggle active px-2.5 py-1 rounded-md border border-slate-700 text-xs font-medium">冬時間 (11〜3月)</button>
+              <button id="btnDstSummer" class="chip-toggle px-2.5 py-1 rounded-md border border-slate-700 text-xs font-medium">夏時間 (3〜11月)</button>
+            </div>
+          </div>
+
+          <!-- Dual Clock -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="rounded-lg bg-slate-900/80 border border-slate-800 p-3">
+              <div class="text-[11px] text-slate-400">東京時間 (JST / UTC+9)</div>
+              <div id="clockJst" class="font-mono-num text-xl font-bold text-white mt-0.5">--:--:--</div>
+              <div id="nikkeiSessionStatus" class="text-[11px] text-sky-300 mt-1">東証現物・先物日中セッション</div>
+            </div>
+            <div class="rounded-lg bg-slate-900/80 border border-slate-800 p-3">
+              <div class="text-[11px] text-slate-400">ニューヨーク時間 (NY基準)</div>
+              <div id="clockNy" class="font-mono-num text-xl font-bold text-amber-300 mt-0.5">--:--:--</div>
+              <div id="activeKzDetail" class="text-[11px] text-emerald-300 mt-1">現在のKillzone状態</div>
+            </div>
+          </div>
+
+          <!-- 24h Visual Bar -->
+          <div class="space-y-2">
+            <div class="flex justify-between text-[10px] font-mono-num text-slate-500">
+              <span>00:00 JST</span><span>06:00</span><span>09:00 東証寄</span><span>15:30 大引</span><span>21:00 NY</span><span>24:00</span>
+            </div>
+            <div id="kzTimelineBar" class="relative h-12 rounded-lg bg-slate-900 border border-slate-800 overflow-hidden"></div>
+          </div>
+
+          <!-- Killzone Reference Table -->
+          <div id="kzTableContainer" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5"></div>
+        </div>
+
+        <!-- Right 5 cols: NG Entry Guard & Pre-Trade Discipline Checklist -->
+        <div class="lg:col-span-5 panel rounded-xl p-4 space-y-4">
+          <div>
+            <h2 class="text-base font-bold text-slate-100 flex items-center gap-2">
+              <i data-lucide="shield-alert" class="w-4 h-4 text-rose-400"></i>
+              <span>NGエントリー監視 &amp; 規律チェック</span>
+            </h2>
+            <p class="text-xs text-slate-400 mt-0.5">yuki.world「やってはいけないエントリー」準拠。検討中の方向を選ぶと現在地での危険度を即時判定します。</p>
+          </div>
+
+          <!-- Direction Selector -->
+          <div class="grid grid-cols-2 gap-2">
+            <button id="btnPlanLong" class="px-3 py-2 rounded-lg border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 text-xs font-bold transition">ロング（買い）を検討</button>
+            <button id="btnPlanShort" class="px-3 py-2 rounded-lg border border-slate-700 bg-slate-900 text-slate-400 text-xs font-bold transition">ショート（売り）を検討</button>
+          </div>
+
+          <!-- Automated Risk Verdict -->
+          <div id="ngGuardVerdict" class="rounded-lg p-3 border text-xs leading-relaxed"></div>
+
+          <!-- Interactive Pre-Trade Checklist -->
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold text-slate-200">エントリー前 必須チェック (Patience &amp; Discipline)</span>
+              <span id="checklistProgress" class="font-mono-num text-[11px] text-sky-400">0 / 6</span>
+            </div>
+            <div id="disciplineChecklist" class="space-y-1.5"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: DATA IMPORT & RULES ==================== -->
+    <section id="view-data" class="hidden space-y-5">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- Left 7 cols: CSV / JSON Import & Single Bar Add -->
+        <div class="lg:col-span-7 space-y-4">
+          <div class="panel rounded-xl p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-base font-bold text-slate-100">日経平均 OHLC データ更新・取込</h2>
+                <p class="text-xs text-slate-400 mt-0.5">J-Quants / Yahoo!ファイナンス等のCSVまたはJSONを貼り付けると全SMC要素と方向スコアを再計算します。</p>
+              </div>
+              <button id="btnResetData" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition">初期実データ(11/02〜12/07)に戻す</button>
+            </div>
+
+            <!-- Auto-Fetch Remote JSON/CSV Config -->
+            <div class="rounded-lg bg-sky-950/20 border border-sky-500/35 p-3 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="text-xs font-bold text-sky-300 flex items-center gap-1.5">
+                  <i data-lucide="cloud-download" class="w-4 h-4"></i>
+                  <span>公開JSON / CSV からの自動取得（GitHub Pages / Gist / Colab連携）</span>
+                </div>
+                <span id="syncStatusBadge" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">初期データ使用中</span>
+              </div>
+              <div class="flex flex-col sm:flex-row gap-2">
+                <input id="inFeedUrl" type="text" placeholder="./nikkei225.json または https://gist.githubusercontent.com/.../nikkei225.json" class="flex-1 bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs font-mono-num text-slate-100 focus:outline-none focus:border-sky-500" />
+                <button id="btnSaveAndFetch" class="px-3.5 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold shrink-0 transition">保存して今すぐ取得</button>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                <label class="flex items-center gap-1.5 cursor-pointer select-none">
+                  <input id="chkAutoFetch" type="checkbox" class="rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-0" />
+                  <span>ダッシュボード起動時に自動で最新データを取得する</span>
+                </label>
+                <span id="syncLastAt" class="font-mono-num text-slate-400">最終同期: 未実行</span>
+              </div>
+            </div>
+
+            <!-- Add Latest Bar Form -->
+            <div class="rounded-lg bg-slate-900/80 border border-slate-800 p-3">
+              <div class="text-xs font-semibold text-slate-200 mb-2">最新1日分のローソク足を追加</div>
+              <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <input id="inDate" type="text" placeholder="2026-12-08" class="bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs font-mono-num text-slate-100" />
+                <input id="inOpen" type="number" step="0.01" placeholder="始値" class="bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs font-mono-num text-slate-100" />
+                <input id="inHigh" type="number" step="0.01" placeholder="高値" class="bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs font-mono-num text-slate-100" />
+                <input id="inLow" type="number" step="0.01" placeholder="安値" class="bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs font-mono-num text-slate-100" />
+                <input id="inClose" type="number" step="0.01" placeholder="終値" class="bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs font-mono-num text-slate-100" />
+              </div>
+              <button id="btnAddBar" class="mt-2.5 px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition">ローソク足を追加して再計算</button>
+            </div>
+
+            <!-- Bulk CSV/JSON Paste -->
+            <div>
+              <label for="bulkDataInput" class="block text-xs font-semibold text-slate-200 mb-1.5">CSV / JSON 一括取込（列順: date,open,high,low,close）</label>
+              <textarea id="bulkDataInput" rows="5" placeholder="2026-12-01,60045.94,60537.00,59631.89,60355.85&#10;2026-12-02,60683.65,61764.47,60557.96,60632.73" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-xs font-mono-num text-slate-200 focus:outline-none focus:border-sky-500"></textarea>
+              <div class="mt-2 flex items-center gap-2">
+                <button id="btnImportBulk" class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition">一括インポート実行</button>
+                <button id="btnExportJson" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-300 transition">現在データをJSONコピー</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right 5 cols: Yuki.world ICT SMC Compliance Reference -->
+        <div class="lg:col-span-5 panel rounded-xl p-4 space-y-3">
+          <h2 class="text-base font-bold text-slate-100 flex items-center gap-2">
+            <i data-lucide="book-open" class="w-4 h-4 text-sky-400"></i>
+            <span>yuki.world ICT SMC 準拠ルール一覧</span>
+          </h2>
+          <div class="space-y-2.5 text-xs text-slate-300 leading-relaxed">
+            <div class="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800">
+              <div class="font-bold text-sky-300 mb-1">1. アルゴリズム基本3原則 (2+1)</div>
+              <p>価格は需給やインジケーターではなくIPDAが動かす。目的は <strong>①Liquidityを取りに行く ②FVG等の不均衡を埋めに行く ③Premiumで売りDiscountで買う</strong> の3点のみ。</p>
+            </div>
+            <div class="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800">
+              <div class="font-bold text-sky-300 mb-1">2. Liquidityの厳密定義</div>
+              <p>3本連続足の中央高値(BSL)/安値(SSL)、Equal High/Low、Shallow Run、および特別Liquidity（前日/前週/前月高安）。斜めトレンドライン・移動平均・ピボット・出来高POCは<strong>除外</strong>。</p>
+            </div>
+            <div class="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800">
+              <div class="font-bold text-sky-300 mb-1">3. FVG &amp; Immediate Rebalance (IR)</div>
+              <p>上位足が下位足を支配する。3本足で即座に均衡される<strong>Immediate Rebalance</strong>（月〜日足）は極めて強力なサポレジとなり、見逃すと逆行バイアスの原因になる。</p>
+            </div>
+            <div class="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800">
+              <div class="font-bold text-sky-300 mb-1">4. Premium / Discount の正しい引き方</div>
+              <p>必ず左から右へ描画。ショート検討＝Swing High→Swing Low、ロング検討＝Swing Low→Swing High。0.5 Equilibriumを境に、0.62〜0.79（中央0.705）がDeep Zone（OTE）。</p>
+            </div>
+            <div class="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800">
+              <div class="font-bold text-sky-300 mb-1">5. 本ツールの位置づけ</div>
+              <p>日経平均の方向バイアス想定・仮説検証用の分析ツールです。初期データは2026/11/02〜12/07の実データを使用し、市場判断の補助として利用してください。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // ==================== VERIFIED REAL NIKKEI 225 DAILY OHLC DATA ====================
+    // Sources: Yahoo Finance Japan (998407.O), Google Finance (NI225), Kabutan Daily Close Reports (2026-11-02 to 2026-12-07 12:35 JST)
+    const INITIAL_NIKKEI_DATA = [
+      { date: '2026-11-02', o: 62972.02, h: 63615.32, l: 62712.91, c: 63081.86 },
+      { date: '2026-11-04', o: 62973.16, h: 63105.47, l: 60030.10, c: 62188.63 },
+      { date: '2026-11-05', o: 62384.73, h: 62653.98, l: 60786.19, c: 61077.90 },
+      { date: '2026-11-06', o: 60374.35, h: 60374.35, l: 56745.81, c: 57434.77 },
+      { date: '2026-11-09', o: 57960.70, h: 59440.18, l: 57775.16, c: 58775.50 },
+      { date: '2026-11-10', o: 59372.28, h: 60743.97, l: 59268.43, c: 60459.58 },
+      { date: '2026-11-11', o: 60525.30, h: 61390.79, l: 60318.08, c: 61248.59 },
+      { date: '2026-11-12', o: 61475.11, h: 61788.44, l: 60643.79, c: 60819.36 },
+      { date: '2026-11-13', o: 61223.41, h: 61902.50, l: 61082.23, c: 61142.35 },
+      { date: '2026-11-16', o: 61348.21, h: 61389.35, l: 59630.51, c: 59662.02 },
+      { date: '2026-11-17', o: 59295.80, h: 59369.14, l: 58691.11, c: 58860.43 },
+      { date: '2026-11-18', o: 59007.40, h: 59630.95, l: 58279.26, c: 59024.28 },
+      { date: '2026-11-19', o: 59025.19, h: 59660.61, l: 58750.53, c: 59444.21 },
+      { date: '2026-11-20', o: 58551.56, h: 58707.48, l: 56436.65, c: 56436.65 },
+      { date: '2026-11-24', o: 57009.99, h: 59262.57, l: 57009.99, c: 58644.63 },
+      { date: '2026-11-25', o: 58383.49, h: 58472.56, l: 56502.97, c: 57011.62 },
+      { date: '2026-11-26', o: 57429.54, h: 58251.93, l: 57288.10, c: 57499.16 },
+      { date: '2026-11-27', o: 57669.79, h: 58738.02, l: 57447.16, c: 58711.11 },
+      { date: '2026-11-30', o: 59289.52, h: 60089.26, l: 59279.14, c: 60070.75 },
+      { date: '2026-12-01', o: 60045.94, h: 60537.00, l: 59631.89, c: 60355.85 },
+      { date: '2026-12-02', o: 60683.65, h: 61764.47, l: 60557.96, c: 60632.73 },
+      { date: '2026-12-03', o: 60832.90, h: 61773.01, l: 60704.12, c: 61609.90 },
+      { date: '2026-12-04', o: 61662.66, h: 62157.84, l: 59748.54, c: 59944.73 },
+      { date: '2026-12-07', o: 60407.23, h: 60737.57, l: 59328.76, c: 59756.85 }
+    ];
+
+    const CHECKLIST_ITEMS = [
+      { id: 'chk_htf', text: '月足・週足・日足の上位足FVGとImmediate Rebalanceを確認済み' },
+      { id: 'chk_keyliq', text: '前日(pd)・前週(pw)・前月(pm)の高値/安値をチャートに認識済み' },
+      { id: 'chk_bias', text: '「次にどのLiquidity/FVGへ引き寄せられるか」Biasが言語化できている' },
+      { id: 'chk_pd', text: 'Premiumでショート・Discountでロングの原則に反していない' },
+      { id: 'chk_kz', text: 'ICT Killzone内の値動き（前触れフェイク→本命）を待っている' },
+      { id: 'chk_noind', text: '移動平均線・RSI・斜めトレンドラインを根拠にしていない' }
+    ];
+
+    // ==================== APPLICATION STATE ====================
+    const state = {
+      data: INITIAL_NIKKEI_DATA.map(d => ({ ...d })),
+      activeTab: 'overview',
+      pdAnchor: 'monthly', // 'monthly' | 'swing' | 'weekly'
+      layers: {
+        liquidity: true,
+        keyLevels: true,
+        fvg: true,
+        ir: true,
+        pd: true
+      },
+      bodyOnly: false, // Institutional Liquidity mode (hide wicks)
+      simPrice: INITIAL_NIKKEI_DATA[INITIAL_NIKKEI_DATA.length - 1].c,
+      isSimulating: false,
+      hoverIdx: null,
+      scanFilter: 'all',
+      dstMode: 'winter', // 'winter' | 'summer'
+      planDirection: 'long', // 'long' | 'short'
+      checklist: {},
+      feedUrl: './nikkei225.json',
+      autoFetch: true,
+      lastSyncText: ''
+    };
+
+    // ==================== UTILITIES ====================
+    function fmtNum(n, dec = 2) {
+      if (!Number.isFinite(n)) return '—';
+      return n.toLocaleString('ja-JP', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    }
+    function fmtSigned(n, dec = 2) {
+      if (!Number.isFinite(n)) return '—';
+      const sign = n > 0 ? '+' : '';
+      return sign + fmtNum(n, dec);
+    }
+    function clamp(val, min, max) {
+      return Math.max(min, Math.min(max, val));
+    }
+    function showToast(msg, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      const el = document.createElement('div');
+      const colors = type === 'error'
+        ? 'bg-rose-950/95 border-rose-500/50 text-rose-200'
+        : 'bg-slate-900/95 border-sky-500/50 text-sky-100';
+      el.className = `pointer-events-auto px-3.5 py-2.5 rounded-lg border text-xs font-medium shadow-xl transition-all duration-300 ${colors}`;
+      el.textContent = msg;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        setTimeout(() => el.remove(), 300);
+      }, 2800);
+    }
+
+    // ==================== SMC ANALYSIS ENGINE (YUKI.WORLD ICT COMPLIANT) ====================
+    function analyzeSMC(bars, evalPrice) {
+      const n = bars.length;
+      if (n < 3) {
+        return {
+          swings: [], fvgs: [], irs: [], eqPools: [], keyLevels: {},
+          pdRanges: {}, activePd: null, bias: { score: 0, label: 'Neutral', program: '観察モード', components: [] },
+          dol: null, scenarios: {}, confluences: []
+        };
+      }
+
+      const last = bars[n - 1];
+      const prev = bars[n - 2];
+      const curPrice = Number.isFinite(evalPrice) ? evalPrice : last.c;
+
+      // 1. Strict 3-Candle Swing High (BSL) & Swing Low (SSL)
+      const swings = [];
+      for (let i = 1; i < n - 1; i++) {
+        const hi = state.bodyOnly ? Math.max(bars[i].o, bars[i].c) : bars[i].h;
+        const hiL = state.bodyOnly ? Math.max(bars[i - 1].o, bars[i - 1].c) : bars[i - 1].h;
+        const hiR = state.bodyOnly ? Math.max(bars[i + 1].o, bars[i + 1].c) : bars[i + 1].h;
+        if (hi > hiL && hi > hiR) {
+          let swept = false, sweepIdx = -1, sweepDepth = 0;
+          for (let j = i + 2; j < n; j++) {
+            const testH = state.bodyOnly ? Math.max(bars[j].o, bars[j].c) : bars[j].h;
+            if (testH > hi) {
+              swept = true; sweepIdx = j; sweepDepth = Math.max(sweepDepth, testH - hi);
+            }
+          }
+          if (curPrice > hi) { swept = true; sweepDepth = Math.max(sweepDepth, curPrice - hi); }
+          const isShallow = swept && (sweepDepth / hi) < 0.0025;
+          swings.push({ type: 'BSL', idx: i, date: bars[i].date, price: hi, swept, sweepIdx, sweepDepth, isShallow });
+        }
+
+        const lo = state.bodyOnly ? Math.min(bars[i].o, bars[i].c) : bars[i].l;
+        const loL = state.bodyOnly ? Math.min(bars[i - 1].o, bars[i - 1].c) : bars[i - 1].l;
+        const loR = state.bodyOnly ? Math.min(bars[i + 1].o, bars[i + 1].c) : bars[i + 1].l;
+        if (lo < loL && lo < loR) {
+          let swept = false, sweepIdx = -1, sweepDepth = 0;
+          for (let j = i + 2; j < n; j++) {
+            const testL = state.bodyOnly ? Math.min(bars[j].o, bars[j].c) : bars[j].l;
+            if (testL < lo) {
+              swept = true; sweepIdx = j; sweepDepth = Math.max(sweepDepth, lo - testL);
+            }
+          }
+          if (curPrice < lo) { swept = true; sweepDepth = Math.max(sweepDepth, lo - curPrice); }
+          const isShallow = swept && (sweepDepth / lo) < 0.0025;
+          swings.push({ type: 'SSL', idx: i, date: bars[i].date, price: lo, swept, sweepIdx, sweepDepth, isShallow });
+        }
+      }
+
+      // 2. Equal High (EQH) & Equal Low (EQL) Detection (within 0.25% tolerance)
+      const eqPools = [];
+      const bsls = swings.filter(s => s.type === 'BSL');
+      for (let i = 0; i < bsls.length; i++) {
+        for (let j = i + 1; j < bsls.length; j++) {
+          const diff = Math.abs(bsls[i].price - bsls[j].price);
+          if (diff / bsls[i].price <= 0.0025) {
+            const topPrice = Math.max(bsls[i].price, bsls[j].price);
+            eqPools.push({
+              type: 'EQH',
+              dates: `${bsls[i].date} & ${bsls[j].date}`,
+              price: topPrice,
+              diff,
+              swept: bsls[i].swept && bsls[j].swept
+            });
+          }
+        }
+      }
+      const ssls = swings.filter(s => s.type === 'SSL');
+      for (let i = 0; i < ssls.length; i++) {
+        for (let j = i + 1; j < ssls.length; j++) {
+          const diff = Math.abs(ssls[i].price - ssls[j].price);
+          if (diff / ssls[i].price <= 0.0025) {
+            const botPrice = Math.min(ssls[i].price, ssls[j].price);
+            eqPools.push({
+              type: 'EQL',
+              dates: `${ssls[i].date} & ${ssls[j].date}`,
+              price: botPrice,
+              diff,
+              swept: ssls[i].swept && ssls[j].swept
+            });
+          }
+        }
+      }
+
+      // 3. Special Key Liquidity: pdHigh/pdLow, pwHigh/pwLow, pmHigh/pmLow
+      const pdHigh = prev.h;
+      const pdLow = prev.l;
+      // Previous week: bars from 2026-11-30 to 2026-12-04 (or last 5 completed bars before last)
+      const prevWeekBars = bars.slice(Math.max(0, n - 6), n - 1);
+      const pwHigh = Math.max(...prevWeekBars.map(b => b.h));
+      const pwLow = Math.min(...prevWeekBars.map(b => b.l));
+      // Previous month: bars in previous month (e.g. 2026-11) or all bars except current month
+      const lastYM = last.date.slice(0, 7);
+      const prevMonthBars = bars.filter(b => b.date.slice(0, 7) !== lastYM);
+      const pmSource = prevMonthBars.length >= 3 ? prevMonthBars : bars.slice(0, n - 1);
+      const pmHigh = Math.max(...pmSource.map(b => b.h));
+      const pmLow = Math.min(...pmSource.map(b => b.l));
+
+      const keyLevels = {
+        pdHigh: { label: 'pdHigh (前日高値)', price: pdHigh, date: prev.date, swept: Math.max(last.h, curPrice) > pdHigh },
+        pdLow: { label: 'pdLow (前日安値)', price: pdLow, date: prev.date, swept: Math.min(last.l, curPrice) < pdLow },
+        pwHigh: { label: 'pwHigh (前週高値)', price: pwHigh, date: '前週', swept: Math.max(last.h, curPrice) > pwHigh },
+        pwLow: { label: 'pwLow (前週安値)', price: pwLow, date: '前週', swept: Math.min(last.l, curPrice) < pwLow },
+        pmHigh: { label: 'pmHigh (前月高値)', price: pmHigh, date: '前月', swept: Math.max(last.h, curPrice) > pmHigh },
+        pmLow: { label: 'pmLow (前月安値)', price: pmLow, date: '前月', swept: Math.min(last.l, curPrice) < pmLow }
+      };
+
+      // 4. Fair Value Gap (FVG) Detection
+      const fvgs = [];
+      for (let i = 1; i < n - 1; i++) {
+        // Bullish FVG (BISI): bar[i-1].h < bar[i+1].l
+        if (bars[i - 1].h < bars[i + 1].l) {
+          const bottom = bars[i - 1].h;
+          const top = bars[i + 1].l;
+          const ce = (top + bottom) / 2;
+          let minTouch = top;
+          for (let j = i + 2; j < n; j++) {
+            minTouch = Math.min(minTouch, bars[j].l);
+          }
+          if (state.isSimulating) minTouch = Math.min(minTouch, curPrice);
+          const fillPct = clamp(((top - minTouch) / (top - bottom)) * 100, 0, 100);
+          const status = fillPct >= 99.5 ? '全埋め' : (fillPct > 0 ? '一部埋め' : '未埋め');
+          fvgs.push({ type: 'Bullish FVG', idx: i, date: bars[i].date, top, bottom, ce, fillPct, status });
+        }
+        // Bearish FVG (SIBI): bar[i-1].l > bar[i+1].h
+        if (bars[i - 1].l > bars[i + 1].h) {
+          const top = bars[i - 1].l;
+          const bottom = bars[i + 1].h;
+          const ce = (top + bottom) / 2;
+          let maxTouch = bottom;
+          for (let j = i + 2; j < n; j++) {
+            maxTouch = Math.max(maxTouch, bars[j].h);
+          }
+          if (state.isSimulating) maxTouch = Math.max(maxTouch, curPrice);
+          const fillPct = clamp(((maxTouch - bottom) / (top - bottom)) * 100, 0, 100);
+          const status = fillPct >= 99.5 ? '全埋め' : (fillPct > 0 ? '一部埋め' : '未埋め');
+          fvgs.push({ type: 'Bearish FVG', idx: i, date: bars[i].date, top, bottom, ce, fillPct, status });
+        }
+      }
+
+      // 5. Immediate Rebalance (IR) Strict 3-Candle Definition
+      const irs = [];
+      for (let i = 0; i < n - 2; i++) {
+        // Bullish IR: bar[i+1].c > bar[i].h -> bar[i].h acts as support on bar[i+2]
+        if (bars[i + 1].c > bars[i].h) {
+          const line = bars[i].h;
+          const tested = bars[i + 2].l <= line * 1.001;
+          const held = tested && bars[i + 2].c > line;
+          const broken = bars[i + 2].c < line || curPrice < line;
+          irs.push({
+            type: 'Bullish IR',
+            idx: i + 1,
+            date: bars[i + 1].date,
+            testDate: bars[i + 2].date,
+            price: line,
+            tested,
+            held,
+            broken,
+            isRecent: i >= n - 4
+          });
+        }
+        // Bearish IR: bar[i+1].c < bar[i].l -> bar[i].l acts as resistance on bar[i+2]
+        if (bars[i + 1].c < bars[i].l) {
+          const line = bars[i].l;
+          const tested = bars[i + 2].h >= line * 0.999;
+          const held = tested && bars[i + 2].c < line;
+          const broken = bars[i + 2].c > line || curPrice > line;
+          irs.push({
+            type: 'Bearish IR',
+            idx: i + 1,
+            date: bars[i + 1].date,
+            testDate: bars[i + 2].date,
+            price: line,
+            tested,
+            held,
+            broken,
+            isRecent: i >= n - 4
+          });
+        }
+      }
+
+      // 6. Premium / Discount & OTE Ranges
+      // Compute 3 anchor legs: monthly (pmHigh->pmLow), swing (lowest recent SSL -> highest recent BSL), weekly (pwHigh->pwLow)
+      const calcPd = (name, high, low, directionHint) => {
+        const range = Math.max(high - low, 1);
+        const eq = (high + low) / 2;
+        const pct = ((curPrice - low) / range) * 100; // 100% = High, 0% = Low
+        const zone = pct >= 50 ? 'Premium' : 'Discount';
+        // OTE for Short (in Premium): 62%..79% from Low up to High (i.e. 0.62..0.79 retracement of High->Low leg)
+        const bearOteLow = low + range * 0.62;
+        const bearOteSweet = low + range * 0.705;
+        const bearOteHigh = low + range * 0.79;
+        // OTE for Long (in Discount): 21%..38% from Low (i.e. 0.62..0.79 retracement down from High)
+        const bullOteHigh = high - range * 0.62;
+        const bullOteSweet = high - range * 0.705;
+        const bullOteLow = high - range * 0.79;
+
+        let oteState = 'OTE外';
+        if (curPrice >= bearOteLow && curPrice <= bearOteHigh) oteState = 'Bearish OTE (Deep Premium)';
+        else if (curPrice >= bullOteLow && curPrice <= bullOteHigh) oteState = 'Bullish OTE (Deep Discount)';
+
+        return {
+          name, high, low, eq, pct, zone, directionHint,
+          bearOteLow, bearOteSweet, bearOteHigh,
+          bullOteLow, bullOteSweet, bullOteHigh,
+          oteState
+        };
+      };
+
+      const latestHighBar = bars.slice(Math.max(0, n - 10)).reduce((a, b) => b.h > a.h ? b : a, bars[n - 1]);
+      const latestLowBar = bars.slice(Math.max(0, n - 12)).reduce((a, b) => b.l < a.l ? b : a, bars[n - 1]);
+      const pdRanges = {
+        monthly: calcPd('11月レンジ (pmH→pmL)', pmHigh, pmLow, 'Bearish Leg'),
+        swing: calcPd('短期上昇波 (11/20→12/04)', latestHighBar.h, latestLowBar.l, 'Bullish Leg'),
+        weekly: calcPd('前週レンジ (pwH→pwL)', pwHigh, pwLow, 'Weekly Leg')
+      };
+      const activePd = pdRanges[state.pdAnchor] || pdRanges.monthly;
+
+      // 7. Directional Bias Scoring Engine (-100 to +100)
+      const activeUnfilledBullFvg = fvgs.filter(f => f.type === 'Bullish FVG' && f.status !== '全埋め').slice(-1)[0] || null;
+      const activeUnfilledBearFvg = fvgs.filter(f => f.type === 'Bearish FVG' && f.status !== '全埋め').slice(-1)[0] || null;
+      const recentBearIr = irs.filter(r => r.type === 'Bearish IR' && r.isRecent).slice(-1)[0] || null;
+      const recentBullIr = irs.filter(r => r.type === 'Bullish IR' && r.isRecent).slice(-1)[0] || null;
+
+      // Component 1: Liquidity Sweep & Magnet (-35 to +35)
+      let liqScore = 0;
+      let liqNote = '';
+      // Recent 12/04 BSL sweep (swept 11/13 high 61,902.50 then reversed)
+      const sweptRecentBsl = swings.some(s => s.type === 'BSL' && s.swept && s.sweepIdx >= n - 3);
+      if (sweptRecentBsl && curPrice < pdHigh) {
+        liqScore -= 22;
+        liqNote = '直近BSLスイープ後の反落（Sell側へシフト）。';
+      }
+      // Unswept pwLow magnet just below
+      const distToPwLowPct = ((curPrice - pwLow) / curPrice) * 100;
+      if (!keyLevels.pwLow.swept && distToPwLowPct > 0 && distToPwLowPct < 2.2) {
+        liqScore -= 13;
+        liqNote += ` 未消化pwLow(${fmtNum(pwLow)})が直下で強力吸引。`;
+      } else if (keyLevels.pwLow.swept && curPrice < pwLow && curPrice > pmLow) {
+        liqScore += 12;
+        liqNote += ` pwLow(${fmtNum(pwLow)})をスイープ済（下値狩り完了→反発余地）。`;
+      }
+      if (keyLevels.pdLow.swept && curPrice > pwLow) {
+        liqScore += 5;
+        liqNote += ' pdLowスイープ済。';
+      }
+      if (curPrice > pdHigh) {
+        liqScore += 28;
+        liqNote = 'pdHigh/pwHighを上抜け、上位pmHighへ向かうBuy Program。';
+      }
+      if (curPrice < pmLow) {
+        liqScore -= 25;
+        liqNote = '前月安値(pmLow)・EQLを一掃。下値探索モード。';
+      }
+      liqScore = clamp(Math.round(liqScore), -35, 35);
+
+      // Component 2: FVG & Immediate Rebalance (-30 to +30)
+      let fvgIrScore = 0;
+      let fvgIrNote = '';
+      if (recentBearIr) {
+        if (!recentBearIr.broken && curPrice <= recentBearIr.price) {
+          fvgIrScore -= 18;
+          fvgIrNote = `日足Bearish IR(${fmtNum(recentBearIr.price)})がレジスタンスとして有効。`;
+        } else if (curPrice > recentBearIr.price) {
+          fvgIrScore += 18;
+          fvgIrNote = `日足Bearish IR(${fmtNum(recentBearIr.price)})を上抜け無効化（強気転換）。`;
+        }
+      }
+      if (activeUnfilledBullFvg) {
+        if (curPrice > activeUnfilledBullFvg.bottom && curPrice <= activeUnfilledBullFvg.top * 1.015) {
+          // Inside or just above Bullish FVG: still pulling down toward CE/bottom unless deep inside
+          if (curPrice > activeUnfilledBullFvg.ce) {
+            fvgIrScore -= 8;
+            fvgIrNote += ` 日足Bullish FVG(${fmtNum(activeUnfilledBullFvg.bottom)}〜${fmtNum(activeUnfilledBullFvg.top)})のCE(${fmtNum(activeUnfilledBullFvg.ce)})へ吸引中。`;
+          } else {
+            fvgIrScore += 12;
+            fvgIrNote += ` 日足Bullish FVGのCE以下まで均衡完了（サポート反発帯）。`;
+          }
+        } else if (curPrice <= activeUnfilledBullFvg.bottom) {
+          fvgIrScore += 10;
+          fvgIrNote += ' 日足Bullish FVG全埋め完了。';
+        }
+      }
+      if (!fvgIrNote) fvgIrNote = '直近の主要FVG/IRは均衡済。次の上位足不均衡待ち。';
+      fvgIrScore = clamp(Math.round(fvgIrScore), -30, 30);
+
+      // Component 3: Premium / Discount & OTE (-25 to +25)
+      let pdScore = 0;
+      let pdNote = '';
+      const swingPd = pdRanges.swing;
+      if (activePd.pct >= 62 && activePd.pct <= 79) {
+        pdScore = -22;
+        pdNote = `${activePd.name}のBearish OTE(Deep Premium ${fmtNum(activePd.pct, 1)}%)＝ショート積み増し帯。`;
+      } else if (activePd.pct > 50) {
+        pdScore = -12;
+        pdNote = `${activePd.name}のPremium帯(${fmtNum(activePd.pct, 1)}%)＝アルゴリズム売り優位。`;
+      } else if (activePd.pct >= 21 && activePd.pct <= 38) {
+        pdScore = 22;
+        pdNote = `${activePd.name}のBullish OTE(Deep Discount ${fmtNum(activePd.pct, 1)}%)＝ロング蓄積帯。`;
+      } else if (activePd.pct < 50) {
+        // Distinguish shallow Discount vs still Premium on shorter swing
+        if (swingPd.pct > 50) {
+          pdScore = -4;
+          pdNote = `月足は浅いDiscount(${fmtNum(activePd.pct, 1)}%)だが、短期上昇波ではまだPremium(${fmtNum(swingPd.pct, 1)}%)。`;
+        } else {
+          pdScore = 14;
+          pdNote = `${activePd.name}のDiscount帯(${fmtNum(activePd.pct, 1)}%)＝買い蓄積ゾーン。`;
+        }
+      }
+      pdScore = clamp(Math.round(pdScore), -25, 25);
+
+      // Component 4: HTF Structure & Order Flow (-10 to +10)
+      let htfScore = 0;
+      let htfNote = '';
+      if (curPrice < prev.c && curPrice < 60000) {
+        htfScore = -6;
+        htfNote = '60,000円キリ番割れ＋前日大陰線後の下押し継続。';
+      } else if (curPrice >= 60704.12) {
+        htfScore = 8;
+        htfNote = 'Bearish IR上抜けにより短期MSがBullishへシフト。';
+      } else {
+        htfScore = 2;
+        htfNote = '60,000円近辺での攻防。上位足サポート帯の反応観察中。';
+      }
+
+      const totalScore = clamp(liqScore + fvgIrScore + pdScore + htfScore, -100, 100);
+      let biasLabel = 'Neutral';
+      let program = '観察モード (転換監視)';
+      if (totalScore <= -16) {
+        biasLabel = totalScore <= -45 ? 'Strong Bearish' : 'Bearish';
+        program = 'Sell Program 優位';
+      } else if (totalScore >= 16) {
+        biasLabel = totalScore >= 45 ? 'Strong Bullish' : 'Bullish';
+        program = 'Buy Program 優位';
+      }
+
+      // Primary & Secondary Draw on Liquidity (DOL)
+      let dolPrimary = { name: 'pwLow (前週安値) / 日足FVG CE', price: pwLow };
+      let dolSecondary = { name: 'pdHigh / pwHigh', price: pdHigh };
+      if (totalScore < -15) {
+        if (curPrice > pwLow + 20) {
+          dolPrimary = { name: 'pwLow (前週安値) & 日足FVG CE', price: pwLow };
+        } else if (activeUnfilledBullFvg && curPrice > activeUnfilledBullFvg.bottom + 20) {
+          dolPrimary = { name: '日足Bullish FVG 下限', price: activeUnfilledBullFvg.bottom };
+        } else {
+          dolPrimary = { name: 'Equal Low / pmLow (前月安値)', price: pmLow };
+        }
+        dolSecondary = { name: 'Bearish IR / pdHigh', price: recentBearIr ? recentBearIr.price : pdHigh };
+      } else if (totalScore > 15) {
+        if (curPrice < pdHigh - 20) {
+          dolPrimary = { name: 'pdHigh / pwHigh (前日・前週高値)', price: pdHigh };
+        } else {
+          dolPrimary = { name: 'pmHigh (前月高値)', price: pmHigh };
+        }
+        dolSecondary = { name: 'pwLow / 日足FVG下限', price: pwLow };
+      } else {
+        dolPrimary = { name: '日足Bullish FVG CE (均衡点)', price: activeUnfilledBullFvg ? activeUnfilledBullFvg.ce : pwLow };
+        dolSecondary = { name: 'Bearish IR 60,704.12', price: recentBearIr ? recentBearIr.price : pdHigh };
+      }
+
+      // Scenarios
+      const scenarios = {
+        bearish: {
+          tag: totalScore <= -16 ? 'メイン想定' : (totalScore < 16 ? '拮抗' : 'サブ想定'),
+          body: `日足Bearish IR(${fmtNum(recentBearIr ? recentBearIr.price : 60704.12)})を背に、まず直下のpwLow(${fmtNum(pwLow)})および日足Bullish FVG(${fmtNum(activeUnfilledBullFvg ? activeUnfilledBullFvg.bottom : 58738.02)}〜${fmtNum(activeUnfilledBullFvg ? activeUnfilledBullFvg.top : 59631.89)})の全埋めを試す展開。FVGを実体で割り込む場合は11/20・11/25のEqual Low(${fmtNum(pmLow)}近辺)が次の強力磁石となる。`,
+          invalidation: `無効化ライン: 日足Bearish IR ${fmtNum(recentBearIr ? recentBearIr.price : 60704.12)} を実体上抜け`
+        },
+        bullish: {
+          tag: totalScore >= 16 ? 'メイン想定' : (totalScore > -16 ? '反発監視' : '条件付転換'),
+          body: `pwLow(${fmtNum(pwLow)})または日足Bullish FVG下限(${fmtNum(activeUnfilledBullFvg ? activeUnfilledBullFvg.bottom : 58738.02)})〜短期OTE(${fmtNum(pdRanges.swing.bullOteHigh)})で既存ロングの損切りを吸収(Discount蓄積)した後、Killzone内のMSシフトを合図にpdHigh/pwHigh(${fmtNum(pdHigh)})→pmHigh(${fmtNum(pmHigh)})を目指すBuy Programへ転換。`,
+          invalidation: `無効化ライン: 11/20 pmLow ${fmtNum(pmLow)} の明確な下抜け`
+        }
+      };
+
+      // "一石三鳥" Confluence Items
+      const confluences = [
+        {
+          ok: sweptRecentBsl || keyLevels.pdLow.swept || keyLevels.pwLow.swept,
+          title: '原則1: Liquidity スイープ発生',
+          desc: keyLevels.pwLow.swept
+            ? 'pdLow・pwLow双方をスイープ済（ロング蓄積の燃料確保）'
+            : (sweptRecentBsl ? '12/04に11/13 BSLをスイープ後反落。本日pdLowもスイープ済。' : '主要Liquidityへの到達待ち')
+        },
+        {
+          ok: Boolean(recentBearIr && !recentBearIr.broken) || Boolean(activeUnfilledBullFvg && curPrice <= activeUnfilledBullFvg.top),
+          title: '原則2: 上位足FVG / IRとの接触',
+          desc: recentBearIr && !recentBearIr.broken
+            ? `日足Bearish IR(${fmtNum(recentBearIr.price)})で反落＋日足Bullish FVG内部へ突入中`
+            : '日足Bullish FVGの均衡完了またはBearish IR上抜け状態'
+        },
+        {
+          ok: (totalScore < 0 && activePd.pct >= 45) || (totalScore >= 0 && activePd.pct < 50),
+          title: '原則3: Premium / Discount 整合性',
+          desc: `選択レンジ現在地 ${fmtNum(activePd.pct, 1)}% (${activePd.zone} / ${activePd.oteState})`
+        }
+      ];
+
+      return {
+        swings, fvgs, irs, eqPools, keyLevels, pdRanges, activePd,
+        bias: {
+          score: totalScore,
+          label: biasLabel,
+          program,
+          components: [
+            { name: '1. Liquidity 吸引 & スイープ', score: liqScore, max: 35, note: liqNote },
+            { name: '2. FVG & Immediate Rebalance', score: fvgIrScore, max: 30, note: fvgIrNote },
+            { name: '3. Premium / Discount & OTE', score: pdScore, max: 25, note: pdNote },
+            { name: '4. 上位足構造 & オーダーフロー', score: htfScore, max: 10, note: htfNote }
+          ]
+        },
+        dol: { primary: dolPrimary, secondary: dolSecondary },
+        scenarios,
+        confluences,
+        curPrice,
+        recentBearIr,
+        activeUnfilledBullFvg
+      };
+    }
+
+    // ==================== CANVAS CANDLESTICK & SMC CHART RENDERER ====================
+    let chartMeta = null;
+
+    function drawChart(smc) {
+      const canvas = document.getElementById('smcChartCanvas');
+      if (!canvas) return;
+      const rect = canvas.parentElement.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.floor(rect.width * dpr);
+      canvas.height = Math.floor(rect.height * dpr);
+      const ctx = canvas.getContext('2d');
+      ctx.scale(dpr, dpr);
+
+      const W = rect.width;
+      const H = rect.height;
+      const pad = { top: 20, right: 76, bottom: 28, left: 12 };
+      const plotW = W - pad.left - pad.right;
+      const plotH = H - pad.top - pad.bottom;
+
+      const bars = state.data;
+      const n = bars.length;
+
+      // Price bounds including simPrice and key levels
+      let minP = Math.min(...bars.map(b => b.l), smc.curPrice);
+      let maxP = Math.max(...bars.map(b => b.h), smc.curPrice);
+      if (state.layers.pd && smc.activePd) {
+        minP = Math.min(minP, smc.activePd.low);
+        maxP = Math.max(maxP, smc.activePd.high);
+      }
+      const pPad = (maxP - minP) * 0.06;
+      minP -= pPad;
+      maxP += pPad;
+
+      const yOf = (p) => pad.top + ((maxP - p) / (maxP - minP)) * plotH;
+      const stepX = plotW / Math.max(n, 1);
+      const xOf = (i) => pad.left + (i + 0.5) * stepX;
+
+      chartMeta = { pad, plotW, plotH, stepX, minP, maxP, n, bars };
+
+      // Background
+      ctx.fillStyle = '#070b14';
+      ctx.fillRect(0, 0, W, H);
+
+      // Horizontal Grid Lines
+      ctx.strokeStyle = 'rgba(51, 65, 85, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.font = '10px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#64748b';
+      ctx.textAlign = 'left';
+      const gridSteps = 6;
+      for (let g = 0; g <= gridSteps; g++) {
+        const p = minP + ((maxP - minP) * g) / gridSteps;
+        const y = Math.round(yOf(p)) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(pad.left, y);
+        ctx.lineTo(W - pad.right, y);
+        ctx.stroke();
+        ctx.fillText(fmtNum(p, 0), W - pad.right + 6, y + 3);
+      }
+
+      // Layer: Premium / Discount & OTE Background Zones
+      if (state.layers.pd && smc.activePd) {
+        const pd = smc.activePd;
+        const yHigh = yOf(pd.high);
+        const yEq = yOf(pd.eq);
+        const yLow = yOf(pd.low);
+
+        // Premium tint
+        ctx.fillStyle = 'rgba(244, 63, 94, 0.05)';
+        ctx.fillRect(pad.left, yHigh, plotW, yEq - yHigh);
+        // Discount tint
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.05)';
+        ctx.fillRect(pad.left, yEq, plotW, yLow - yEq);
+
+        // OTE zones (Bearish OTE in Premium, Bullish OTE in Discount)
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.10)';
+        const yBOH = yOf(pd.bearOteHigh), yBOL = yOf(pd.bearOteLow);
+        ctx.fillRect(pad.left, yBOH, plotW, yBOL - yBOH);
+        const yBuOH = yOf(pd.bullOteHigh), yBuOL = yOf(pd.bullOteLow);
+        ctx.fillRect(pad.left, yBuOH, plotW, yBuOL - yBuOH);
+
+        // Equilibrium 0.5 Line
+        ctx.save();
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.65)';
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(pad.left, yEq);
+        ctx.lineTo(W - pad.right, yEq);
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillText('Eq 50%', pad.left + 6, yEq - 4);
+      }
+
+      // Layer: FVG Boxes
+      if (state.layers.fvg) {
+        smc.fvgs.forEach(fvg => {
+          const isUnfilled = fvg.status !== '全埋め';
+          const xStart = xOf(fvg.idx - 1);
+          const xEnd = isUnfilled ? (W - pad.right) : xOf(Math.min(n - 1, fvg.idx + 4));
+          const yTop = yOf(fvg.top);
+          const yBot = yOf(fvg.bottom);
+          const isBull = fvg.type === 'Bullish FVG';
+
+          ctx.fillStyle = isBull
+            ? (isUnfilled ? 'rgba(16, 185, 129, 0.18)' : 'rgba(16, 185, 129, 0.05)')
+            : (isUnfilled ? 'rgba(244, 63, 94, 0.18)' : 'rgba(244, 63, 94, 0.05)');
+          ctx.fillRect(xStart, yTop, xEnd - xStart, Math.max(yBot - yTop, 2));
+
+          if (isUnfilled) {
+            ctx.strokeStyle = isBull ? 'rgba(52, 211, 153, 0.65)' : 'rgba(251, 113, 133, 0.65)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(xStart, yTop, xEnd - xStart, Math.max(yBot - yTop, 2));
+
+            // CE 50% dashed line
+            const yCe = yOf(fvg.ce);
+            ctx.save();
+            ctx.strokeStyle = isBull ? 'rgba(52, 211, 153, 0.5)' : 'rgba(251, 113, 133, 0.5)';
+            ctx.setLineDash([2, 3]);
+            ctx.beginPath();
+            ctx.moveTo(xStart, yCe);
+            ctx.lineTo(xEnd, yCe);
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.fillStyle = isBull ? '#6ee7b7' : '#fda4af';
+            ctx.fillText(`${isBull ? 'Bull FVG' : 'Bear FVG'} (${Math.round(fvg.fillPct)}%埋)`, xStart + 4, yTop + 11);
+          }
+        });
+      }
+
+      // Layer: Key Levels (pd/pw/pm)
+      if (state.layers.keyLevels) {
+        const keysToDraw = [
+          { k: smc.keyLevels.pmHigh, tag: 'pmHigh', color: '#38bdf8' },
+          { k: smc.keyLevels.pdHigh, tag: 'pdH/pwH', color: '#818cf8' },
+          { k: smc.keyLevels.pwLow, tag: 'pwLow', color: '#38bdf8' },
+          { k: smc.keyLevels.pmLow, tag: 'pmLow / EQL', color: '#f43f5e' }
+        ];
+        keysToDraw.forEach(item => {
+          const y = yOf(item.k.price);
+          ctx.save();
+          ctx.strokeStyle = item.color;
+          ctx.globalAlpha = 0.6;
+          ctx.setLineDash([5, 4]);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(pad.left, y);
+          ctx.lineTo(W - pad.right, y);
+          ctx.stroke();
+          ctx.restore();
+          ctx.fillStyle = item.color;
+          ctx.fillText(item.tag, W - pad.right - 66, y - 4);
+        });
+      }
+
+      // Layer: Recent Immediate Rebalance (IR)
+      if (state.layers.ir && smc.recentBearIr) {
+        const ir = smc.recentBearIr;
+        const y = yOf(ir.price);
+        const xStart = xOf(Math.max(0, ir.idx - 1));
+        ctx.save();
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(xStart, y);
+        ctx.lineTo(W - pad.right, y);
+        ctx.stroke();
+        ctx.restore();
+        const irLbl = `Bearish IR ${fmtNum(ir.price, 0)}`;
+        const tw = ctx.measureText(irLbl).width;
+        const lx = W - pad.right - tw - 10;
+        ctx.fillStyle = 'rgba(7, 11, 20, 0.85)';
+        ctx.fillRect(lx - 4, y - 16, tw + 8, 14);
+        ctx.fillStyle = '#fcd34d';
+        ctx.fillText(irLbl, lx, y - 6);
+      }
+
+      // Candlesticks
+      const candleW = Math.max(4, Math.min(18, stepX * 0.62));
+      bars.forEach((b, i) => {
+        const x = xOf(i);
+        const isBull = b.c >= b.o;
+        const color = isBull ? '#10b981' : '#f43f5e';
+        const yO = yOf(b.o);
+        const yC = yOf(b.c);
+        const yH = yOf(b.h);
+        const yL = yOf(b.l);
+
+        // Wick (hidden if Institutional bodyOnly mode is active)
+        if (!state.bodyOnly) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.moveTo(x, yH);
+          ctx.lineTo(x, yL);
+          ctx.stroke();
+        }
+
+        // Body
+        const bodyTop = Math.min(yO, yC);
+        const bodyH = Math.max(Math.abs(yC - yO), 1.5);
+        ctx.fillStyle = isBull ? 'rgba(16, 185, 129, 0.88)' : 'rgba(244, 63, 94, 0.88)';
+        ctx.fillRect(x - candleW / 2, bodyTop, candleW, bodyH);
+
+        // X-axis date labels (every ~4 bars)
+        if (i % 4 === 0 || i === n - 1) {
+          ctx.fillStyle = '#64748b';
+          ctx.textAlign = 'center';
+          ctx.fillText(b.date.slice(5), x, H - 8);
+          ctx.textAlign = 'left';
+        }
+      });
+
+      // Layer: Swing High (BSL) / Swing Low (SSL) Markers
+      if (state.layers.liquidity) {
+        smc.swings.forEach(s => {
+          const x = xOf(s.idx);
+          const y = yOf(s.price);
+          ctx.fillStyle = s.type === 'BSL' ? '#38bdf8' : '#fb7185';
+          ctx.beginPath();
+          if (s.type === 'BSL') {
+            ctx.moveTo(x, y - 10);
+            ctx.lineTo(x - 4, y - 4);
+            ctx.lineTo(x + 4, y - 4);
+          } else {
+            ctx.moveTo(x, y + 10);
+            ctx.lineTo(x - 4, y + 4);
+            ctx.lineTo(x + 4, y + 4);
+          }
+          ctx.closePath();
+          ctx.fill();
+        });
+      }
+
+      // Current / Simulated Price Line
+      const yCur = yOf(smc.curPrice);
+      ctx.save();
+      ctx.strokeStyle = state.isSimulating ? '#38bdf8' : '#e2e8f0';
+      ctx.lineWidth = state.isSimulating ? 1.8 : 1.2;
+      ctx.setLineDash(state.isSimulating ? [6, 3] : [2, 2]);
+      ctx.beginPath();
+      ctx.moveTo(pad.left, yCur);
+      ctx.lineTo(W - pad.right, yCur);
+      ctx.stroke();
+      ctx.restore();
+
+      // Price tag on right axis
+      ctx.fillStyle = state.isSimulating ? '#0284c7' : '#334155';
+      ctx.fillRect(W - pad.right + 2, yCur - 9, pad.right - 4, 18);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 10px "JetBrains Mono", monospace';
+      ctx.fillText(fmtNum(smc.curPrice, 0), W - pad.right + 6, yCur + 3);
+
+      // Hover Crosshair
+      if (state.hoverIdx !== null && state.hoverIdx >= 0 && state.hoverIdx < n) {
+        const hx = xOf(state.hoverIdx);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hx, pad.top);
+        ctx.lineTo(hx, H - pad.bottom);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // ==================== UI RENDERERS ====================
+    function renderAll() {
+      const smc = analyzeSMC(state.data, state.isSimulating ? state.simPrice : state.data[state.data.length - 1].c);
+      const last = state.data[state.data.length - 1];
+      const prev = state.data[state.data.length - 2];
+
+      // Header price
+      const diff = smc.curPrice - prev.c;
+      const diffPct = (diff / prev.c) * 100;
+      document.getElementById('hdrPrice').textContent = fmtNum(smc.curPrice);
+      const hdrDiff = document.getElementById('hdrDiff');
+      hdrDiff.textContent = `${fmtSigned(diff)} (${fmtSigned(diffPct)}%)`;
+      hdrDiff.className = `font-mono-num text-xs font-semibold ${diff >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+      document.getElementById('dataAsOfLabel').textContent = state.isSimulating
+        ? `SIMULATION (${last.date}基準)`
+        : `${last.date} 12:35 JST`;
+
+      // KPI 1: Bias
+      const biasLabel = document.getElementById('biasLabel');
+      const biasBadge = document.getElementById('biasProgramBadge');
+      const biasBar = document.getElementById('biasBarFill');
+      biasLabel.textContent = smc.bias.label;
+      document.getElementById('biasScoreNum').textContent = `${fmtSigned(smc.bias.score, 0)} / 100`;
+      biasBadge.textContent = smc.bias.program;
+
+      if (smc.bias.score <= -16) {
+        biasLabel.className = 'text-2xl font-extrabold tracking-tight text-rose-400';
+        biasBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 bg-rose-500/15 text-rose-300 border border-rose-500/35';
+        const w = Math.abs(smc.bias.score) / 2;
+        biasBar.style.left = `${50 - w}%`;
+        biasBar.style.width = `${w}%`;
+        biasBar.className = 'absolute inset-y-0 bg-rose-500 transition-all duration-300 rounded-full';
+      } else if (smc.bias.score >= 16) {
+        biasLabel.className = 'text-2xl font-extrabold tracking-tight text-emerald-400';
+        biasBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 bg-emerald-500/15 text-emerald-300 border border-emerald-500/35';
+        const w = smc.bias.score / 2;
+        biasBar.style.left = '50%';
+        biasBar.style.width = `${w}%`;
+        biasBar.className = 'absolute inset-y-0 bg-emerald-500 transition-all duration-300 rounded-full';
+      } else {
+        biasLabel.className = 'text-2xl font-extrabold tracking-tight text-amber-300';
+        biasBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 bg-amber-500/15 text-amber-300 border border-amber-500/35';
+        const w = Math.max(Math.abs(smc.bias.score) / 2, 2);
+        biasBar.style.left = smc.bias.score < 0 ? `${50 - w}%` : '50%';
+        biasBar.style.width = `${w}%`;
+        biasBar.className = 'absolute inset-y-0 bg-amber-400 transition-all duration-300 rounded-full';
+      }
+
+      // KPI 2: Draw on Liquidity
+      const pDol = smc.dol.primary;
+      const sDol = smc.dol.secondary;
+      const pDist = pDol.price - smc.curPrice;
+      const pDistPct = (pDist / smc.curPrice) * 100;
+      const sDistPct = ((sDol.price - smc.curPrice) / smc.curPrice) * 100;
+      document.getElementById('dolPrimaryName').textContent = pDol.name;
+      document.getElementById('dolPrimaryPrice').textContent = fmtNum(pDol.price);
+      const dolDistEl = document.getElementById('dolPrimaryDist');
+      dolDistEl.textContent = `${fmtSigned(pDist)} (${fmtSigned(pDistPct)}%)`;
+      dolDistEl.className = `font-mono-num text-xs ${pDist >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+      document.getElementById('dolSecondaryNote').textContent = `対抗レベル: ${sDol.name} ${fmtNum(sDol.price)} (${fmtSigned(sDistPct)}%)`;
+
+      // KPI 3: Premium / Discount
+      const pd = smc.activePd;
+      document.getElementById('pdPercentVal').textContent = `${fmtNum(pd.pct, 1)}%`;
+      document.getElementById('pdEqDiff').textContent = `Eq ${fmtNum(pd.eq)} 比 ${fmtSigned(smc.curPrice - pd.eq)}`;
+      const pdBadge = document.getElementById('pdZoneBadge');
+      pdBadge.textContent = pd.zone;
+      pdBadge.className = pd.zone === 'Premium'
+        ? 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/35'
+        : 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35';
+      document.getElementById('pdLegLabel').textContent = `基準: ${pd.name}`;
+      document.getElementById('pdOteStatus').textContent = pd.oteState;
+
+      // KPI 4: IR & Sweep
+      const ir = smc.recentBearIr;
+      if (ir && !ir.broken) {
+        document.getElementById('irStatusTitle').textContent = `日足Bearish IR 有効 (${fmtNum(ir.price)})`;
+        document.getElementById('irStatusTitle').className = 'text-sm font-bold text-amber-300';
+        document.getElementById('irStatusSub').textContent = `12/07高値 60,737.57 で均衡タッチ後に反落。${smc.keyLevels.pwLow.swept ? 'pwLowまでスイープ済。' : 'pdLowスイープ済、pwLow接近中。'}`;
+      } else {
+        document.getElementById('irStatusTitle').textContent = `Bearish IR 上抜け無効化 (${fmtNum(ir ? ir.price : 60704.12)})`;
+        document.getElementById('irStatusTitle').className = 'text-sm font-bold text-emerald-300';
+        document.getElementById('irStatusSub').textContent = '売り側の即時均衡ラインを奪還。pdHigh/pwHigh方向へのBuy Program優位に変化。';
+      }
+      if (smc.activeUnfilledBullFvg) {
+        document.getElementById('htfDominanceLabel').textContent =
+          `日足FVG ${fmtNum(smc.activeUnfilledBullFvg.bottom, 0)}〜${fmtNum(smc.activeUnfilledBullFvg.top, 0)}`;
+      }
+
+      // Score Breakdown
+      const breakdownEl = document.getElementById('scoreBreakdownList');
+      breakdownEl.innerHTML = smc.bias.components.map(c => {
+        const pct = Math.min(100, (Math.abs(c.score) / c.max) * 100);
+        const color = c.score > 0 ? 'bg-emerald-500' : (c.score < 0 ? 'bg-rose-500' : 'bg-slate-500');
+        const txtCol = c.score > 0 ? 'text-emerald-400' : (c.score < 0 ? 'text-rose-400' : 'text-slate-400');
+        return `
+          <div class="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800/80">
+            <div class="flex items-center justify-between text-xs mb-1">
+              <span class="font-semibold text-slate-200">${c.name}</span>
+              <span class="font-mono-num font-bold ${txtCol}">${fmtSigned(c.score, 0)} / ±${c.max}</span>
+            </div>
+            <div class="h-1.5 rounded-full bg-slate-800 overflow-hidden mb-1.5">
+              <div class="h-full ${color} rounded-full transition-all duration-300" style="width:${pct}%"></div>
+            </div>
+            <p class="text-[11px] text-slate-400 leading-snug">${c.note}</p>
+          </div>
+        `;
+      }).join('');
+
+      // Scenarios
+      document.getElementById('bearishProbTag').textContent = smc.scenarios.bearish.tag;
+      document.getElementById('bearishScenarioBody').textContent = smc.scenarios.bearish.body;
+      document.getElementById('bearishInvalidation').textContent = smc.scenarios.bearish.invalidation;
+      document.getElementById('bullishProbTag').textContent = smc.scenarios.bullish.tag;
+      document.getElementById('bullishScenarioBody').textContent = smc.scenarios.bullish.body;
+      document.getElementById('bullishInvalidation').textContent = smc.scenarios.bullish.invalidation;
+
+      // Confluence Checklist
+      document.getElementById('confluenceList').innerHTML = smc.confluences.map(item => `
+        <div class="flex items-start gap-2.5 p-2 rounded-lg bg-slate-900/60 border ${item.ok ? 'border-emerald-500/35' : 'border-slate-800'}">
+          <span class="mt-0.5 w-4 h-4 rounded-full flex items-center justify-center shrink-0 text-[10px] font-bold ${item.ok ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-500'}">
+            ${item.ok ? '✓' : '•'}
+          </span>
+          <div>
+            <div class="font-semibold ${item.ok ? 'text-slate-100' : 'text-slate-400'}">${item.title}</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">${item.desc}</div>
+          </div>
+        </div>
+      `).join('');
+
+      // Simulator Readout
+      document.getElementById('simPriceDisplay').textContent = fmtNum(smc.curPrice);
+      const simTag = document.getElementById('simModeTag');
+      simTag.textContent = state.isSimulating ? 'SIM' : 'LIVE';
+      simTag.className = state.isSimulating
+        ? 'text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-semibold'
+        : 'text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300';
+
+      document.getElementById('simEventSummary').textContent =
+        `想定価格 ${fmtNum(smc.curPrice)} 円時点：方向判定は「${smc.bias.label} (${fmtSigned(smc.bias.score, 0)})」、${pd.name}の ${fmtNum(pd.pct, 1)}% (${pd.zone}) に位置。最優先ターゲットは ${pDol.name} (${fmtNum(pDol.price)}) です。`;
+
+      // Update chart readout for hover or latest bar
+      const idx = state.hoverIdx !== null ? state.hoverIdx : state.data.length - 1;
+      const hb = state.data[idx];
+      if (hb) {
+        document.getElementById('roDate').textContent = hb.date;
+        document.getElementById('roO').textContent = fmtNum(hb.o);
+        document.getElementById('roH').textContent = fmtNum(hb.h);
+        document.getElementById('roL').textContent = fmtNum(hb.l);
+        document.getElementById('roC').textContent = fmtNum(hb.c);
+        const matchSwing = smc.swings.find(s => s.idx === idx);
+        const matchFvg = smc.fvgs.find(f => f.idx === idx);
+        const tags = [];
+        if (matchSwing) tags.push(matchSwing.type);
+        if (matchFvg) tags.push(matchFvg.type);
+        document.getElementById('roTag').textContent = tags.length ? `[${tags.join(' / ')}]` : '';
+      }
+
+      // Render Chart (only when overview is visible)
+      if (state.activeTab === 'overview') {
+        drawChart(smc);
+      }
+
+      // Render Scanner Tab
+      renderScanner(smc);
+
+      // Render NG Entry Guard (Killzone Tab)
+      renderNgGuard(smc);
+    }
+
+    function renderScanner(smc) {
+      const rows = [];
+      // Key Levels
+      Object.values(smc.keyLevels).forEach(k => {
+        rows.push({
+          cat: 'key', badge: 'KEY LIQ', badgeCls: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+          name: k.label, date: k.date, levelText: fmtNum(k.price),
+          dist: k.price - smc.curPrice,
+          status: k.swept ? 'スイープ済' : '未消化（ターゲット候補）',
+          note: k.swept ? '損切り吸収後の反転・利確反応に注意' : 'アルゴリズムが強く意識する特別Liquidity'
+        });
+      });
+      // FVGs
+      smc.fvgs.slice().reverse().forEach(f => {
+        rows.push({
+          cat: 'fvg', badge: f.type === 'Bullish FVG' ? 'BULL FVG' : 'BEAR FVG',
+          badgeCls: f.type === 'Bullish FVG' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' : 'bg-rose-500/15 text-rose-300 border-rose-500/35',
+          name: `${f.type} (CE ${fmtNum(f.ce)})`, date: f.date,
+          levelText: `${fmtNum(f.bottom)} 〜 ${fmtNum(f.top)}`,
+          dist: f.ce - smc.curPrice,
+          status: `${f.status} (${Math.round(f.fillPct)}%)`,
+          note: f.status === '全埋め' ? '均衡完了済' : '未解消の不均衡。上位足サポレジ/磁石として機能'
+        });
+      });
+      // Immediate Rebalance
+      smc.irs.slice(-5).reverse().forEach(r => {
+        rows.push({
+          cat: 'ir', badge: r.type,
+          badgeCls: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
+          name: `日足 ${r.type} (3本目検証: ${r.testDate})`, date: r.date,
+          levelText: fmtNum(r.price),
+          dist: r.price - smc.curPrice,
+          status: r.broken ? '突破/無効化' : (r.held ? '精密反応・有効' : '形成中'),
+          note: r.type === 'Bearish IR' ? '直前足安値が3本目のレジスタンスとして機能' : '直前足高値が3本目のサポートとして機能'
+        });
+      });
+      // Swings
+      smc.swings.slice().reverse().forEach(s => {
+        rows.push({
+          cat: 'liquidity', badge: s.type,
+          badgeCls: s.type === 'BSL' ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35' : 'bg-pink-500/15 text-pink-300 border-pink-500/35',
+          name: `${s.type === 'BSL' ? 'Swing High (買いストップ)' : 'Swing Low (売りストップ)'}`,
+          date: s.date, levelText: fmtNum(s.price),
+          dist: s.price - smc.curPrice,
+          status: s.swept ? (s.isShallow ? 'Shallow Run (浅い)' : 'スイープ済') : '未消化',
+          note: s.isShallow ? '浅いスイープはEqual High/Low同等で再アタック警戒' : (s.swept ? '流動性回収済' : '未回収の流動性プール')
+        });
+      });
+
+      const filtered = state.scanFilter === 'all' ? rows : rows.filter(r => r.cat === state.scanFilter);
+      document.getElementById('scannerTableBody').innerHTML = filtered.map(r => {
+        const distPct = (r.dist / smc.curPrice) * 100;
+        const distCls = r.dist >= 0 ? 'text-emerald-400' : 'text-rose-400';
+        return `
+          <tr class="hover:bg-slate-900/50 transition">
+            <td class="py-2.5 px-3"><span class="text-[10px] font-semibold px-2 py-0.5 rounded border ${r.badgeCls}">${r.badge}</span></td>
+            <td class="py-2.5 px-3 font-medium text-slate-200">${r.name}</td>
+            <td class="py-2.5 px-3 font-mono-num text-slate-400">${r.date}</td>
+            <td class="py-2.5 px-3 font-mono-num text-right text-slate-100">${r.levelText}</td>
+            <td class="py-2.5 px-3 font-mono-num text-right ${distCls}">${fmtSigned(r.dist, 0)} (${fmtSigned(distPct)}%)</td>
+            <td class="py-2.5 px-3 text-slate-300">${r.status}</td>
+            <td class="py-2.5 px-3 text-slate-400">${r.note}</td>
+          </tr>
+        `;
+      }).join('');
+
+      // EQH/EQL Box
+      const eqBox = document.getElementById('eqDetectorBox');
+      if (smc.eqPools.length === 0) {
+        eqBox.innerHTML = '<div class="text-slate-400">現在データ範囲内で0.25%以内のEqual High/Lowは検出されていません。</div>';
+      } else {
+        eqBox.innerHTML = smc.eqPools.map(eq => `
+          <div class="p-2.5 rounded-lg bg-slate-900/70 border border-rose-500/30 flex items-center justify-between gap-2">
+            <div>
+              <div class="font-bold text-rose-300">${eq.type} 検出 (${eq.dates})</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">2点差わずか ${fmtNum(eq.diff)} 円。単一Liquidityより強い磁石として機能。</div>
+            </div>
+            <div class="font-mono-num font-bold text-slate-100 shrink-0">${fmtNum(eq.price)}</div>
+          </div>
+        `).join('');
+      }
+
+      // Multi-range PD Box
+      document.getElementById('multiRangePdBox').innerHTML = Object.values(smc.pdRanges).map(p => `
+        <div class="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1">
+          <div class="flex items-center justify-between">
+            <span class="font-semibold text-slate-200">${p.name}</span>
+            <span class="font-mono-num font-bold ${p.zone === 'Premium' ? 'text-rose-400' : 'text-emerald-400'}">${fmtNum(p.pct, 1)}% (${p.zone})</span>
+          </div>
+          <div class="grid grid-cols-3 gap-2 text-[11px] font-mono-num text-slate-400">
+            <span>Eq: <strong class="text-slate-200">${fmtNum(p.eq, 0)}</strong></span>
+            <span>売OTE: <strong class="text-rose-300">${fmtNum(p.bearOteLow, 0)}〜${fmtNum(p.bearOteHigh, 0)}</strong></span>
+            <span>買OTE: <strong class="text-emerald-300">${fmtNum(p.bullOteLow, 0)}〜${fmtNum(p.bullOteHigh, 0)}</strong></span>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    // ==================== KILLZONE & DISCIPLINE RENDERER ====================
+    function getKillzones(dstMode) {
+      const shift = dstMode === 'summer' ? -1 : 0;
+      const fmtH = (h) => `${String((h + 24) % 24).padStart(2, '0')}:00`;
+      return [
+        {
+          id: 'asian', name: 'Asian Killzone', ny: '19:00 - 00:00 NY',
+          startH: 9 + shift, endH: 14 + shift,
+          jstText: `${fmtH(9 + shift)} - ${fmtH(14 + shift)} JST`,
+          color: 'bg-emerald-500/35 border-emerald-400/60', textCol: 'text-emerald-300',
+          nikkeiNote: '東証現物・日経225先物日中の主力時間帯と完全一致。前日高安(pdH/pdL)のスイープ多発。'
+        },
+        {
+          id: 'london', name: 'London Killzone', ny: '02:00 - 05:00 NY',
+          startH: 16 + shift, endH: 19 + shift,
+          jstText: `${fmtH(16 + shift)} - ${fmtH(19 + shift)} JST`,
+          color: 'bg-sky-500/35 border-sky-400/60', textCol: 'text-sky-300',
+          nikkeiNote: '日経225先物ナイトセッション序盤(17:00〜)。欧州勢参入でアジアレンジのフェイク発生。'
+        },
+        {
+          id: 'ny', name: 'NY Killzone (米株先物含む)', ny: '07:00 - 11:00 NY',
+          startH: 21 + shift, endH: 25 + shift,
+          jstText: `${fmtH(21 + shift)} - ${fmtH(1 + shift)} JST`,
+          color: 'bg-amber-500/35 border-amber-400/60', textCol: 'text-amber-300',
+          nikkeiNote: '日経225先物ナイトの最大ボラティリティ帯。米経済指標・NASDAQ連動で本命方向へ拡張。'
+        },
+        {
+          id: 'lc', name: 'London Close Killzone', ny: '10:00 - 12:00 NY',
+          startH: 24 + shift, endH: 26 + shift,
+          jstText: `${fmtH(24 + shift)} - ${fmtH(2 + shift)} JST`,
+          color: 'bg-purple-500/35 border-purple-400/60', textCol: 'text-purple-300',
+          nikkeiNote: 'NY前半の動きに対する利確・反転リトレースメントが起きやすい時間帯。'
+        }
+      ];
+    }
+
+    function updateClocksAndKillzones() {
+      const now = new Date();
+      const jstStr = now.toLocaleTimeString('ja-JP', { timeZone: 'Asia/Tokyo', hour12: false });
+      const nyStr = now.toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour12: false });
+      const jstHour = Number(now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Tokyo', hour: '2-digit', hour12: false }));
+      const jstMin = Number(now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Tokyo', minute: '2-digit', hour12: false }));
+      const curDecH = jstHour + jstMin / 60;
+
+      const elJst = document.getElementById('clockJst');
+      const elNy = document.getElementById('clockNy');
+      if (elJst) elJst.textContent = jstStr;
+      if (elNy) elNy.textContent = nyStr;
+
+      const kzs = getKillzones(state.dstMode);
+      const activeKz = kzs.find(k => {
+        if (k.endH <= 24) return curDecH >= k.startH && curDecH < k.endH;
+        return curDecH >= k.startH || curDecH < (k.endH - 24);
+      });
+
+      const hdrBadge = document.getElementById('hdrKillzoneBadge');
+      const hdrText = document.getElementById('hdrKillzoneText');
+      if (activeKz) {
+        hdrText.textContent = activeKz.name;
+        hdrBadge.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-medium';
+        document.getElementById('activeKzDetail').textContent = `稼働中: ${activeKz.name} (${activeKz.jstText})`;
+      } else {
+        hdrText.textContent = 'Killzone外 (様子見)';
+        hdrBadge.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300 text-xs font-medium';
+        document.getElementById('activeKzDetail').textContent = 'Killzone外：ICT原則では新規エントリー非推奨（シナリオ準備時間）';
+      }
+
+      // Nikkei session status
+      let nkSess = '東証休場時間帯';
+      if (curDecH >= 9 && curDecH < 11.5) nkSess = '東証現物 前場 (09:00-11:30) / 先物日中';
+      else if (curDecH >= 11.5 && curDecH < 12.5) nkSess = '東証昼休み / 先物日中取引中';
+      else if (curDecH >= 12.5 && curDecH < 15.5) nkSess = '東証現物 後場 (12:30-15:30) / 先物日中';
+      else if (curDecH >= 17 || curDecH < 6) nkSess = '日経225先物 ナイトセッション (17:00-06:00)';
+      document.getElementById('nikkeiSessionStatus').textContent = nkSess;
+
+      // Render 24h timeline bar
+      const bar = document.getElementById('kzTimelineBar');
+      if (bar) {
+        let html = '';
+        // Nikkei Cash band 09:00-15:30
+        html += `<div class="absolute bottom-0 h-3 bg-slate-700/80 border-t border-slate-500/50 text-[9px] text-slate-200 px-1 truncate" style="left:${(9/24)*100}%;width:${(6.5/24)*100}%">東証現物</div>`;
+        kzs.forEach(k => {
+          const s = k.startH % 24;
+          const dur = k.endH - k.startH;
+          if (s + dur <= 24) {
+            html += `<div class="absolute top-0 h-8 border ${k.color} flex items-center justify-center text-[10px] font-semibold ${k.textCol} truncate px-1" style="left:${(s/24)*100}%;width:${(dur/24)*100}%">${k.name.split(' ')[0]}</div>`;
+          } else {
+            const part1 = 24 - s;
+            const part2 = dur - part1;
+            html += `<div class="absolute top-0 h-8 border ${k.color} flex items-center justify-center text-[10px] font-semibold ${k.textCol} truncate px-1" style="left:${(s/24)*100}%;width:${(part1/24)*100}%">${k.name.split(' ')[0]}</div>`;
+            html += `<div class="absolute top-0 h-8 border ${k.color}" style="left:0%;width:${(part2/24)*100}%"></div>`;
+          }
+        });
+        // Current JST marker
+        html += `<div class="absolute inset-y-0 w-0.5 bg-white shadow-[0_0_8px_#fff] z-10" style="left:${(curDecH/24)*100}%"></div>`;
+        bar.innerHTML = html;
+      }
+
+      // Killzone Cards
+      const tbl = document.getElementById('kzTableContainer');
+      if (tbl) {
+        tbl.innerHTML = kzs.map(k => `
+          <div class="p-3 rounded-lg bg-slate-900/70 border ${activeKz && activeKz.id === k.id ? 'border-emerald-400/60' : 'border-slate-800'}">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold ${k.textCol}">${k.name}</span>
+              <span class="font-mono-num text-[11px] text-slate-300">${k.jstText}</span>
+            </div>
+            <div class="text-[10px] font-mono-num text-slate-500 mt-0.5">${k.ny}</div>
+            <p class="text-[11px] text-slate-400 mt-1.5 leading-snug">${k.nikkeiNote}</p>
+          </div>
+        `).join('');
+      }
+    }
+
+    function renderNgGuard(smc) {
+      const verdictEl = document.getElementById('ngGuardVerdict');
+      const pd = smc.activePd;
+      const warnings = [];
+      if (state.planDirection === 'long') {
+        if (pd.zone === 'Premium') warnings.push(`【NG警告】現在地は ${pd.name} の Premium(${fmtNum(pd.pct, 1)}%) です。Premiumでの追っかけロングはアルゴリズムの売り養分になりやすい高リスク行動です。`);
+        if (smc.bias.score <= -20) warnings.push(`【逆行注意】アルゴリズム方向想定が Bearish(${fmtSigned(smc.bias.score, 0)}) です。pwLow(${fmtNum(smc.keyLevels.pwLow.price)})スイープや下位足MSシフト確認前の飛び乗りロングは危険です。`);
+        if (smc.recentBearIr && !smc.recentBearIr.broken && smc.curPrice < smc.recentBearIr.price) {
+          warnings.push(`【上位足IR】日足Bearish IR(${fmtNum(smc.recentBearIr.price)})が頭上に控えています。`);
+        }
+      } else {
+        if (pd.zone === 'Discount') warnings.push(`【NG警告】現在地は ${pd.name} の Discount(${fmtNum(pd.pct, 1)}%) です。Discountでの追っかけショートは遅すぎる典型的なNGエントリーです。`);
+        if (smc.bias.score >= 20) warnings.push(`【逆行注意】アルゴリズム方向想定が Bullish(${fmtSigned(smc.bias.score, 0)}) です。Buy Program中の逆張りショートは厳禁です。`);
+        if (smc.activeUnfilledBullFvg && smc.curPrice <= smc.activeUnfilledBullFvg.ce) {
+          warnings.push(`【上位足FVGサポート】日足Bullish FVGの50%(CE)以下まで到達しており、急反転リスクが高い帯域です。`);
+        }
+      }
+
+      if (warnings.length > 0) {
+        verdictEl.className = 'rounded-lg p-3 border border-rose-500/45 bg-rose-950/30 text-rose-200 text-xs space-y-1.5 leading-relaxed';
+        verdictEl.innerHTML = warnings.map(w => `<div>• ${w}</div>`).join('');
+      } else {
+        verdictEl.className = 'rounded-lg p-3 border border-emerald-500/45 bg-emerald-950/30 text-emerald-200 text-xs leading-relaxed';
+        verdictEl.textContent = `✓ 現在地は ${state.planDirection === 'long' ? 'ロング' : 'ショート'} 検討における致命的なNG条件（P/D逆行・主要IR衝突）には該当していません。Killzone内の下位足FVG/MSシフトを待ってください。`;
+      }
+    }
+
+    function renderChecklist() {
+      const container = document.getElementById('disciplineChecklist');
+      let checkedCount = 0;
+      container.innerHTML = CHECKLIST_ITEMS.map(item => {
+        const checked = Boolean(state.checklist[item.id]);
+        if (checked) checkedCount++;
+        return `
+          <label class="flex items-start gap-2.5 p-2 rounded-lg bg-slate-900/70 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+            <input type="checkbox" data-chk="${item.id}" ${checked ? 'checked' : ''} class="mt-0.5 rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-0" />
+            <span class="text-xs ${checked ? 'text-slate-400 line-through' : 'text-slate-200'}">${item.text}</span>
+          </label>
+        `;
+      }).join('');
+      document.getElementById('checklistProgress').textContent = `${checkedCount} / ${CHECKLIST_ITEMS.length}`;
+    }
+
+    // ==================== EVENT WIRING ====================
+    function setupEvents() {
+      // Tab switching
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const tab = btn.dataset.tab;
+          state.activeTab = tab;
+          document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+          ['overview', 'scanner', 'killzone', 'data'].forEach(v => {
+            document.getElementById(`view-${v}`).classList.toggle('hidden', v !== tab);
+          });
+          if (tab === 'overview') {
+            setTimeout(() => renderAll(), 20);
+          }
+        });
+      });
+
+      // P/D Anchor Select
+      document.getElementById('pdAnchorSelect').addEventListener('change', (e) => {
+        state.pdAnchor = e.target.value;
+        renderAll();
+      });
+
+      // Layer Toggles
+      document.querySelectorAll('[data-layer]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.layer;
+          state.layers[key] = !state.layers[key];
+          btn.classList.toggle('active', state.layers[key]);
+          renderAll();
+        });
+      });
+
+      // Body-only Institutional Liquidity Toggle
+      document.getElementById('btnBodyOnly').addEventListener('click', (e) => {
+        state.bodyOnly = !state.bodyOnly;
+        e.currentTarget.classList.toggle('active', state.bodyOnly);
+        showToast(state.bodyOnly ? 'ヒゲ非表示（Institutional Liquidity）モード ON' : '通常ローソク足表示に戻しました');
+        renderAll();
+      });
+
+      // What-If Slider
+      const slider = document.getElementById('simPriceSlider');
+      slider.addEventListener('input', (e) => {
+        state.simPrice = Number(e.target.value);
+        state.isSimulating = true;
+        renderAll();
+      });
+
+      // What-If Presets
+      document.querySelectorAll('.sim-preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const p = btn.dataset.simPreset;
+          const livePrice = state.data[state.data.length - 1].c;
+          if (p === 'live') {
+            state.isSimulating = false;
+            state.simPrice = livePrice;
+          } else if (p === 'pwLow') {
+            state.isSimulating = true;
+            state.simPrice = 59150;
+          } else if (p === 'fvgBottom') {
+            state.isSimulating = true;
+            state.simPrice = 58550;
+          } else if (p === 'irBreak') {
+            state.isSimulating = true;
+            state.simPrice = 60850;
+          }
+          slider.value = Math.round(state.simPrice);
+          renderAll();
+        });
+      });
+
+      // Canvas Mouse Hover Crosshair
+      const canvas = document.getElementById('smcChartCanvas');
+      canvas.addEventListener('mousemove', (e) => {
+        if (!chartMeta) return;
+        const rect = canvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const idx = Math.floor((mx - chartMeta.pad.left) / chartMeta.stepX);
+        if (idx >= 0 && idx < chartMeta.n && idx !== state.hoverIdx) {
+          state.hoverIdx = idx;
+          renderAll();
+        }
+      });
+      canvas.addEventListener('mouseleave', () => {
+        state.hoverIdx = null;
+        renderAll();
+      });
+
+      // Scanner Filters
+      document.querySelectorAll('.scan-filter-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.scanFilter = btn.dataset.scanFilter;
+          document.querySelectorAll('.scan-filter-btn').forEach(b => b.classList.toggle('active', b.dataset.scanFilter === state.scanFilter));
+          renderAll();
+        });
+      });
+
+      // DST Toggle
+      document.getElementById('btnDstWinter').addEventListener('click', () => {
+        state.dstMode = 'winter';
+        document.getElementById('btnDstWinter').classList.add('active');
+        document.getElementById('btnDstSummer').classList.remove('active');
+        updateClocksAndKillzones();
+      });
+      document.getElementById('btnDstSummer').addEventListener('click', () => {
+        state.dstMode = 'summer';
+        document.getElementById('btnDstSummer').classList.add('active');
+        document.getElementById('btnDstWinter').classList.remove('active');
+        updateClocksAndKillzones();
+      });
+
+      // Plan Direction (NG Guard)
+      document.getElementById('btnPlanLong').addEventListener('click', () => {
+        state.planDirection = 'long';
+        document.getElementById('btnPlanLong').className = 'px-3 py-2 rounded-lg border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 text-xs font-bold transition';
+        document.getElementById('btnPlanShort').className = 'px-3 py-2 rounded-lg border border-slate-700 bg-slate-900 text-slate-400 text-xs font-bold transition';
+        renderAll();
+      });
+      document.getElementById('btnPlanShort').addEventListener('click', () => {
+        state.planDirection = 'short';
+        document.getElementById('btnPlanShort').className = 'px-3 py-2 rounded-lg border border-rose-500/50 bg-rose-500/15 text-rose-300 text-xs font-bold transition';
+        document.getElementById('btnPlanLong').className = 'px-3 py-2 rounded-lg border border-slate-700 bg-slate-900 text-slate-400 text-xs font-bold transition';
+        renderAll();
+      });
+
+      // Discipline Checklist Delegation
+      document.getElementById('disciplineChecklist').addEventListener('change', (e) => {
+        if (e.target.dataset.chk) {
+          state.checklist[e.target.dataset.chk] = e.target.checked;
+          try { localStorage.setItem('nk225_smc_chk', JSON.stringify(state.checklist)); } catch (_) {}
+          renderChecklist();
+        }
+      });
+
+      // Add Single Bar
+      document.getElementById('btnAddBar').addEventListener('click', () => {
+        const date = document.getElementById('inDate').value.trim();
+        const o = parseFloat(document.getElementById('inOpen').value);
+        const h = parseFloat(document.getElementById('inHigh').value);
+        const l = parseFloat(document.getElementById('inLow').value);
+        const c = parseFloat(document.getElementById('inClose').value);
+        if (!date || !Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c)) {
+          showToast('日付と始値・高値・安値・終値をすべて正しく入力してください', 'error');
+          return;
+        }
+        if (h < Math.max(o, c) || l > Math.min(o, c)) {
+          showToast('高値/安値の整合性が取れていません', 'error');
+          return;
+        }
+        state.data.push({ date, o, h, l, c });
+        state.isSimulating = false;
+        state.simPrice = c;
+        document.getElementById('simPriceSlider').value = Math.round(c);
+        showToast(`${date} のローソク足を追加しSMCを再計算しました`);
+        renderAll();
+      });
+
+      // Bulk CSV/JSON Import
+      document.getElementById('btnImportBulk').addEventListener('click', () => {
+        const raw = document.getElementById('bulkDataInput').value.trim();
+        if (!raw) {
+          showToast('CSVまたはJSONデータを入力してください', 'error');
+          return;
+        }
+        try {
+          let parsed = [];
+          if (raw.startsWith('[')) {
+            const arr = JSON.parse(raw);
+            parsed = arr.map(x => ({
+              date: String(x.date || x.Date),
+              o: Number(x.o ?? x.open ?? x.Open),
+              h: Number(x.h ?? x.high ?? x.High),
+              l: Number(x.l ?? x.low ?? x.Low),
+              c: Number(x.c ?? x.close ?? x.Close)
+            }));
+          } else {
+            const lines = raw.split(/\r?\n/).filter(line => line.trim());
+            for (const line of lines) {
+              const parts = line.split(/[,\t]/).map(s => s.trim());
+              if (parts.length >= 5 && !isNaN(Number(parts[1]))) {
+                parsed.push({
+                  date: parts[0],
+                  o: Number(parts[1]),
+                  h: Number(parts[2]),
+                  l: Number(parts[3]),
+                  c: Number(parts[4])
+                });
+              }
+            }
+          }
+          parsed = parsed.filter(d => d.date && Number.isFinite(d.o) && Number.isFinite(d.h) && Number.isFinite(d.l) && Number.isFinite(d.c));
+          if (parsed.length < 5) {
+            showToast('SMC構造の検出には最低5営業日以上の有効なOHLCデータが必要です', 'error');
+            return;
+          }
+          state.data = parsed;
+          state.isSimulating = false;
+          state.simPrice = parsed[parsed.length - 1].c;
+          document.getElementById('simPriceSlider').value = Math.round(state.simPrice);
+          showToast(`${parsed.length}日分のデータを読み込み、SMCを再計算しました`);
+          renderAll();
+        } catch (err) {
+          showToast('データの解析に失敗しました。形式を確認してください', 'error');
+        }
+      });
+
+      // Reset to Initial Verified Data
+      document.getElementById('btnResetData').addEventListener('click', () => {
+        state.data = INITIAL_NIKKEI_DATA.map(d => ({ ...d }));
+        state.isSimulating = false;
+        state.simPrice = state.data[state.data.length - 1].c;
+        document.getElementById('simPriceSlider').value = Math.round(state.simPrice);
+        showToast('初期実データ（2026/11/02〜12/07）へ復元しました');
+        renderAll();
+      });
+
+      // Export JSON to Clipboard
+      document.getElementById('btnExportJson').addEventListener('click', () => {
+        const text = JSON.stringify(state.data, null, 2);
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => showToast('JSONデータをクリップボードにコピーしました')).catch(() => fallbackCopy(text));
+        } else {
+          fallbackCopy(text);
+        }
+      });
+
+      window.addEventListener('resize', () => {
+        if (state.activeTab === 'overview') renderAll();
+      });
+    }
+
+    function fallbackCopy(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('JSONデータをクリップボードにコピーしました');
+      } catch (_) {
+        showToast('コピーに失敗しました', 'error');
+      }
+      ta.remove();
+    }
+
+    // ==================== REMOTE JSON/CSV AUTO-FETCH ====================
+    function parseOhlcPayload(text) {
+      const raw = String(text || '').trim();
+      let arr = [];
+      let updatedAt = '';
+      if (raw.startsWith('{') || raw.startsWith('[')) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          arr = parsed;
+        } else if (parsed && Array.isArray(parsed.data)) {
+          arr = parsed.data;
+          updatedAt = parsed.updated_at || '';
+        }
+        arr = arr.map(x => ({
+          date: String(x.date || x.Date || ''),
+          o: Number(x.o ?? x.open ?? x.Open),
+          h: Number(x.h ?? x.high ?? x.High),
+          l: Number(x.l ?? x.low ?? x.Low),
+          c: Number(x.c ?? x.close ?? x.Close)
+        }));
+      } else {
+        const lines = raw.split(/\r?\n/).filter(l => l.trim());
+        for (const line of lines) {
+          const parts = line.split(/[,\t]/).map(s => s.trim());
+          if (parts.length >= 5 && !isNaN(Number(parts[1]))) {
+            arr.push({
+              date: parts[0],
+              o: Number(parts[1]),
+              h: Number(parts[2]),
+              l: Number(parts[3]),
+              c: Number(parts[4])
+            });
+          }
+        }
+      }
+      const valid = arr.filter(d => d.date && Number.isFinite(d.o) && Number.isFinite(d.h) && Number.isFinite(d.l) && Number.isFinite(d.c));
+      return { valid, updatedAt };
+    }
+
+    async function fetchRemoteFeed(silent = false) {
+      const url = (state.feedUrl || '').trim();
+      const badge = document.getElementById('syncStatusBadge');
+      const lastAtEl = document.getElementById('syncLastAt');
+      if (!url) {
+        if (!silent) showToast('公開JSONまたはCSVのURLを入力してください', 'error');
+        return false;
+      }
+      const isAllowed = url.startsWith('https://') || url.startsWith('./');
+      if (!isAllowed) {
+        if (!silent) showToast('セキュリティ上、https:// または ./ で始まるURLのみ対応しています', 'error');
+        return false;
+      }
+      if (badge) {
+        badge.textContent = '取得中...';
+        badge.className = 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40';
+      }
+      try {
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const text = await res.text();
+        const { valid, updatedAt } = parseOhlcPayload(text);
+        if (valid.length < 5) throw new Error('有効なOHLCデータが5営業日未満です');
+        state.data = valid;
+        state.isSimulating = false;
+        state.simPrice = valid[valid.length - 1].c;
+        const slider = document.getElementById('simPriceSlider');
+        if (slider) {
+          const minP = Math.floor(Math.min(...valid.map(b => b.l)) * 0.97 / 100) * 100;
+          const maxP = Math.ceil(Math.max(...valid.map(b => b.h)) * 1.03 / 100) * 100;
+          slider.min = String(minP);
+          slider.max = String(maxP);
+          slider.value = String(Math.round(state.simPrice));
+        }
+        const nowLabel = updatedAt || new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
+        state.lastSyncText = nowLabel;
+        if (badge) {
+          badge.textContent = `自動同期済 (${valid.length}日)`;
+          badge.className = 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+        }
+        if (lastAtEl) lastAtEl.textContent = `最終同期: ${nowLabel}`;
+        if (!silent) showToast(`最新データ(${valid.length}営業日)を取得しSMCを再計算しました`);
+        renderAll();
+        return true;
+      } catch (err) {
+        if (badge) {
+          badge.textContent = silent ? '初期データ使用中' : '取得失敗 (初期データ維持)';
+          badge.className = silent
+            ? 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700'
+            : 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40';
+        }
+        if (!silent) showToast(`データ取得に失敗しました（${err.message}）。公開URL・CORS設定を確認してください`, 'error');
+        return false;
+      }
+    }
+
+    function setupSyncEvents() {
+      const inUrl = document.getElementById('inFeedUrl');
+      const chkAuto = document.getElementById('chkAutoFetch');
+      if (inUrl) inUrl.value = state.feedUrl;
+      if (chkAuto) chkAuto.checked = state.autoFetch;
+
+      document.getElementById('btnSaveAndFetch').addEventListener('click', () => {
+        state.feedUrl = (document.getElementById('inFeedUrl').value || '').trim();
+        state.autoFetch = document.getElementById('chkAutoFetch').checked;
+        try {
+          localStorage.setItem('nk225_smc_feed_url', state.feedUrl);
+          localStorage.setItem('nk225_smc_auto_fetch', state.autoFetch ? '1' : '0');
+        } catch (_) {}
+        fetchRemoteFeed(false);
+      });
+
+      document.getElementById('chkAutoFetch').addEventListener('change', (e) => {
+        state.autoFetch = e.target.checked;
+        try {
+          localStorage.setItem('nk225_smc_auto_fetch', state.autoFetch ? '1' : '0');
+        } catch (_) {}
+        showToast(state.autoFetch ? '起動時の自動データ取得をONにしました' : '起動時の自動データ取得をOFFにしました');
+      });
+
+      document.getElementById('btnHeaderSync').addEventListener('click', () => {
+        fetchRemoteFeed(false);
+      });
+    }
+
+    // ==================== INIT ====================
+    window.addEventListener('DOMContentLoaded', () => {
+      try {
+        const saved = localStorage.getItem('nk225_smc_chk');
+        if (saved) state.checklist = JSON.parse(saved);
+        const savedUrl = localStorage.getItem('nk225_smc_feed_url');
+        if (savedUrl) state.feedUrl = savedUrl;
+        const savedAuto = localStorage.getItem('nk225_smc_auto_fetch');
+        if (savedAuto === '1') state.autoFetch = true;
+      } catch (_) {}
+
+      if (window.lucide && typeof window.lucide.createIcons === 'function') {
+        window.lucide.createIcons();
+      }
+      setupEvents();
+      setupSyncEvents();
+      renderChecklist();
+      updateClocksAndKillzones();
+      setInterval(updateClocksAndKillzones, 1000);
+      renderAll();
+      if (state.autoFetch && state.feedUrl) {
+        fetchRemoteFeed(true);
+      }
+    });
+  </script>
+</body>
+</html>
