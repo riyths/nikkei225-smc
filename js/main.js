@@ -7,6 +7,7 @@ import {
   fallbackCopy
 } from './utils.js';
 import { analyzeSMC, computeWhatIfPresets } from './smc_engine.js';
+import { runBacktest } from './backtest.js';
 import {
   DEFAULT_VIEW_COUNT,
   getDefaultViewCountForTimeframe,
@@ -45,6 +46,7 @@ export const state = {
   viewStart: initialViewport.viewStart,
   viewCount: initialViewport.viewCount,
   scanFilter: 'all',
+  btFilter: 'all',
   dstMode: detectNyDstMode(), // America/New_York オフセットから自動判定 (OPEN-7)
   planDirection: 'long', // 'long' | 'short'
   checklist: {},
@@ -56,9 +58,48 @@ export const state = {
 let chartMeta = null;
 let lastSmc = null;
 let lastWhatIf = null;
+let lastBacktest = null;
+let lastBacktestDataKey = '';
 let isDraggingChart = false;
 let dragStartX = 0;
 let dragStartViewStart = 0;
+
+function computeBarsFingerprint(bars) {
+  const arr = bars || [];
+  let sumC = 0;
+  let provCount = 0;
+  for (let i = 0; i < arr.length; i++) {
+    const b = arr[i];
+    if (!b) continue;
+    sumC += Number(b.c) || 0;
+    if (b.provisional) provCount += 1;
+  }
+  const first = arr[0]?.date || '';
+  const last = arr[arr.length - 1]?.date || '';
+  return `${arr.length}|${provCount}|${first}|${last}|${sumC.toFixed(2)}`;
+}
+
+function ensureBacktest(bars) {
+  const key = computeBarsFingerprint(bars);
+  if (lastBacktest && lastBacktestDataKey === key) {
+    return lastBacktest;
+  }
+  lastBacktest = runBacktest(bars);
+  lastBacktestDataKey = key;
+  return lastBacktest;
+}
+
+function switchTab(tab) {
+  state.activeTab = tab;
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  ['overview', 'scanner', 'backtest', 'killzone', 'data'].forEach(v => {
+    const el = document.getElementById(`view-${v}`);
+    if (el) el.classList.toggle('hidden', v !== tab);
+  });
+  if (tab === 'overview') {
+    setTimeout(() => renderChartOnly(), 20);
+  }
+}
 
 /**
  * localStorage から設定を復元する（PART-6 修正: '0' のときも autoFetch=false を正しく復元）。
@@ -517,21 +558,9 @@ export function renderAll(options = {}) {
   setTxt('bullishScenarioBody', smc.scenarios.bullish.body);
   setTxt('bullishInvalidation', smc.scenarios.bullish.invalidation);
 
-  // Confluence Checklist
-  const confEl = document.getElementById('confluenceList');
-  if (confEl) {
-    confEl.innerHTML = smc.confluences.map(item => `
-      <div class="flex items-start gap-2.5 p-2 rounded-lg bg-slate-900/60 border ${item.ok ? 'border-emerald-500/35' : 'border-slate-800'}">
-        <span class="mt-0.5 w-4 h-4 rounded-full flex items-center justify-center shrink-0 text-[10px] font-bold ${item.ok ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-500'}">
-          ${item.ok ? '✓' : '•'}
-        </span>
-        <div>
-          <div class="font-semibold ${item.ok ? 'text-slate-100' : 'text-slate-400'}">${item.title}</div>
-          <div class="text-[11px] text-slate-400 mt-0.5">${item.desc}</div>
-        </div>
-      </div>
-    `).join('');
-  }
+  // Confluence Strict Checklist (DECISIONS.md Phase 3 厳密判定) & Backtest Cache
+  const backtest = ensureBacktest(state.data);
+  renderStrictConfluence(smc, backtest);
 
   // Simulator Readout & Dynamic What-If Presets (PART-1: ハードコード価格・ラベル撤去)
   const latestConfirmed = getLatestConfirmedBar(state.data);
@@ -579,8 +608,259 @@ export function renderAll(options = {}) {
   // Render Scanner Tab
   renderScanner(smc);
 
+  // Render Backtest & Signal Log Tab
+  renderBacktestView(backtest);
+
   // Render NG Entry Guard (Killzone Tab)
   renderNgGuard(smc);
+}
+
+function renderStrictConfluence(smc, backtest) {
+  const strict = smc?.confluenceStrict;
+  const badgeEl = document.getElementById('confluenceVerdictBadge');
+  const latestEl = document.getElementById('confluenceLatestSignal');
+  const confEl = document.getElementById('confluenceList');
+
+  if (badgeEl && strict) {
+    if (strict.primaryDirection === 'Bullish') {
+      badgeEl.textContent = 'Bullish 成立 (3/3)';
+      badgeEl.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 whitespace-nowrap';
+    } else if (strict.primaryDirection === 'Bearish') {
+      badgeEl.textContent = 'Bearish 成立 (3/3)';
+      badgeEl.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 whitespace-nowrap';
+    } else if (strict.primaryDirection === 'Both') {
+      badgeEl.textContent = '両方向成立';
+      badgeEl.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 whitespace-nowrap';
+    } else {
+      badgeEl.textContent = `不成立 (${strict.date || '—'})`;
+      badgeEl.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 whitespace-nowrap';
+    }
+  }
+
+  if (latestEl) {
+    const latest = backtest?.latestSignal || null;
+    if (latest) {
+      const isBull = latest.direction === 'Bullish';
+      const dirCls = isBull ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold';
+      const out5 = latest.outcomes?.[5];
+      const out1 = latest.outcomes?.[1];
+      const perfText = out5
+        ? `翌5日 ${fmtSigned(out5.returnPct, 2)}%`
+        : (out1 ? `翌1日 ${fmtSigned(out1.returnPct, 2)}%` : '結果確定待ち');
+      const perfCls = (out5 || out1)
+        ? ((out5 || out1).returnPct > 0 ? 'text-emerald-400' : 'text-rose-400')
+        : 'text-slate-400';
+      latestEl.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-1.5">
+          <div>
+            <span class="text-slate-400">直近の成立シグナル:</span>
+            <span class="font-mono-num text-slate-100 font-semibold ml-1">${latest.date}</span>
+            <span class="${dirCls} ml-1">${latest.direction}</span>
+            <span class="font-mono-num ${perfCls} ml-1">(${perfText})</span>
+          </div>
+          <button type="button" data-jump-tab="backtest" class="text-[10px] font-semibold px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 transition">
+            全${backtest.signals.length}件ログ
+          </button>
+        </div>
+      `;
+    } else {
+      latestEl.innerHTML = '<span class="text-slate-400">直近の成立シグナル: データ期間内に厳密成立日なし</span>';
+    }
+  }
+
+  if (confEl && strict) {
+    const renderDirCard = (dirObj, accent) => {
+      const pList = [
+        dirObj.principles.liquidity,
+        dirObj.principles.fvgIr,
+        dirObj.principles.pd
+      ];
+      const headerBorder = dirObj.ok
+        ? (accent === 'rose' ? 'border-rose-500/50 bg-rose-950/20' : 'border-emerald-500/50 bg-emerald-950/20')
+        : 'border-slate-800 bg-slate-900/55';
+      const dirBadge = dirObj.ok
+        ? (accent === 'rose' ? 'bg-rose-500/20 text-rose-200 border-rose-500/40' : 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40')
+        : 'bg-slate-800 text-slate-400 border-slate-700';
+      const titleCol = accent === 'rose' ? 'text-rose-300' : 'text-emerald-300';
+      const okIconCls = accent === 'rose' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300';
+
+      return `
+        <div class="rounded-lg p-2.5 border ${headerBorder} space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold ${titleCol}">${dirObj.direction} 厳密判定</span>
+            <span class="font-mono-num text-[10px] font-semibold px-1.5 py-0.5 rounded border ${dirBadge}">
+              ${dirObj.ok ? '成立' : '不成立'} (${dirObj.metCount}/3)
+            </span>
+          </div>
+          <div class="space-y-1.5">
+            ${pList.map(p => `
+              <div class="flex items-start gap-2">
+                <span class="mt-0.5 w-4 h-4 rounded-full flex items-center justify-center shrink-0 text-[10px] font-bold ${p.ok ? okIconCls : 'bg-slate-800 text-slate-500'}">
+                  ${p.ok ? '✓' : '×'}
+                </span>
+                <div class="min-w-0">
+                  <div class="text-[11px] font-semibold ${p.ok ? 'text-slate-100' : 'text-slate-400'}">${p.title}</div>
+                  <div class="text-[10px] text-slate-400 leading-snug">${p.reason}</div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    };
+
+    confEl.innerHTML =
+      renderDirCard(strict.bearish, 'rose') +
+      renderDirCard(strict.bullish, 'emerald');
+  }
+}
+
+function fmtPctCell(val, signed = false) {
+  if (!Number.isFinite(val)) return '—';
+  return `${signed ? fmtSigned(val, 2) : fmtNum(val, 1)}%`;
+}
+
+function renderBacktestView(backtest) {
+  if (!backtest) return;
+  const { meta, signals, summary } = backtest;
+
+  const metaEl = document.getElementById('btMetaSummary');
+  if (metaEl) {
+    metaEl.textContent = `確定足 ${meta.confirmedCount}本 (${meta.startDate || '—'} 〜 ${meta.endDate || '—'}) / 計算 ${fmtNum(meta.elapsedMs, 0)}ms`;
+  }
+
+  const kpiEl = document.getElementById('btKpiRow');
+  if (kpiEl) {
+    const bull5 = summary.bullish.horizons[5];
+    const bear5 = summary.bearish.horizons[5];
+    const allMae = summary.all.maxAdverse5d;
+    kpiEl.innerHTML = `
+      <div class="panel rounded-xl p-4">
+        <div class="text-xs text-slate-400">総成立シグナル数（厳密3原則）</div>
+        <div class="mt-1.5 flex items-baseline gap-2">
+          <span class="font-mono-num text-2xl font-bold text-white">${summary.all.totalSignals}件</span>
+          <span class="text-xs font-mono-num text-emerald-400">Bull ${summary.bullish.totalSignals}</span>
+          <span class="text-xs font-mono-num text-rose-400">Bear ${summary.bearish.totalSignals}</span>
+        </div>
+        <div class="mt-2 text-[11px] text-slate-400">全確定足 ${meta.confirmedCount} 営業日から先読みなしで抽出</div>
+      </div>
+      <div class="panel rounded-xl p-4">
+        <div class="text-xs text-emerald-300 font-medium">Bullish 翌5営業日パフォーマンス</div>
+        <div class="mt-1.5 flex items-baseline gap-2">
+          <span class="font-mono-num text-2xl font-bold text-emerald-400">${fmtPctCell(bull5?.hitRatePct)}</span>
+          <span class="font-mono-num text-sm font-semibold ${(bull5?.avgReturnPct ?? 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${fmtPctCell(bull5?.avgReturnPct, true)}</span>
+        </div>
+        <div class="mt-2 text-[11px] text-slate-400 font-mono-num">一致 ${bull5?.hitCount ?? 0} / ${bull5?.evaluatedCount ?? 0}件 (平均逆行 ${fmtPctCell(summary.bullish.maxAdverse5d.avgPct)})</div>
+      </div>
+      <div class="panel rounded-xl p-4">
+        <div class="text-xs text-rose-300 font-medium">Bearish 翌5営業日パフォーマンス</div>
+        <div class="mt-1.5 flex items-baseline gap-2">
+          <span class="font-mono-num text-2xl font-bold text-rose-400">${fmtPctCell(bear5?.hitRatePct)}</span>
+          <span class="font-mono-num text-sm font-semibold ${(bear5?.avgReturnPct ?? 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${fmtPctCell(bear5?.avgReturnPct, true)}</span>
+        </div>
+        <div class="mt-2 text-[11px] text-slate-400 font-mono-num">一致 ${bear5?.hitCount ?? 0} / ${bear5?.evaluatedCount ?? 0}件 (平均逆行 ${fmtPctCell(summary.bearish.maxAdverse5d.avgPct)})</div>
+      </div>
+      <div class="panel rounded-xl p-4">
+        <div class="text-xs text-slate-400">成立後5営業日 最大逆行幅 (MAE)</div>
+        <div class="mt-1.5 flex items-baseline gap-2">
+          <span class="font-mono-num text-2xl font-bold text-amber-300">${fmtPctCell(allMae.avgPct)}</span>
+          <span class="text-xs text-slate-400">最大 <strong class="font-mono-num text-rose-300">${fmtPctCell(allMae.maxPct)}</strong></span>
+        </div>
+        <div class="mt-2 text-[11px] text-slate-400 font-mono-num">5営業日到達済 ${allMae.evaluatedCount}件の日中不利方向最大変動</div>
+      </div>
+    `;
+  }
+
+  const sumBody = document.getElementById('btSummaryTableBody');
+  if (sumBody) {
+    const groups = [
+      { label: '全体 (All)', badgeCls: 'bg-sky-500/15 text-sky-300 border-sky-500/35', data: summary.all },
+      { label: 'Bullish (買い)', badgeCls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35', data: summary.bullish },
+      { label: 'Bearish (売り)', badgeCls: 'bg-rose-500/15 text-rose-300 border-rose-500/35', data: summary.bearish }
+    ];
+    const renderHorizonCell = (hStat) => {
+      if (!hStat || hStat.evaluatedCount === 0) {
+        return '<td class="py-2.5 px-3 font-mono-num text-right text-slate-500">—</td>';
+      }
+      const retCls = hStat.avgReturnPct >= 0 ? 'text-emerald-400' : 'text-rose-400';
+      return `
+        <td class="py-2.5 px-3 font-mono-num text-right">
+          <span class="font-bold text-slate-100">${fmtNum(hStat.hitRatePct, 1)}%</span>
+          <span class="mx-1 text-slate-600">/</span>
+          <span class="${retCls}">${fmtSigned(hStat.avgReturnPct, 2)}%</span>
+          <span class="text-[10px] text-slate-400 ml-1">(${hStat.hitCount}/${hStat.evaluatedCount})</span>
+        </td>
+      `;
+    };
+    sumBody.innerHTML = groups.map(g => {
+      const mae = g.data.maxAdverse5d;
+      const maeText = mae.evaluatedCount > 0
+        ? `${fmtNum(mae.avgPct, 2)}% <span class="text-slate-500">/</span> <span class="text-rose-300">${fmtNum(mae.maxPct, 2)}%</span>`
+        : '—';
+      return `
+        <tr class="hover:bg-slate-900/50 transition">
+          <td class="py-2.5 px-3"><span class="text-[11px] font-semibold px-2 py-0.5 rounded border ${g.badgeCls}">${g.label}</span></td>
+          <td class="py-2.5 px-3 font-mono-num text-right font-bold text-slate-100">${g.data.totalSignals}件</td>
+          ${renderHorizonCell(g.data.horizons[1])}
+          ${renderHorizonCell(g.data.horizons[3])}
+          ${renderHorizonCell(g.data.horizons[5])}
+          <td class="py-2.5 px-3 font-mono-num text-right text-amber-300">${maeText}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  const filtered = state.btFilter === 'all'
+    ? signals
+    : signals.filter(s => s.direction === state.btFilter);
+  const countEl = document.getElementById('btLogCount');
+  if (countEl) countEl.textContent = `${filtered.length}件`;
+
+  const logBody = document.getElementById('btSignalTableBody');
+  if (logBody) {
+    if (filtered.length === 0) {
+      logBody.innerHTML = '<tr><td colspan="10" class="py-6 text-center text-slate-400">該当する厳密成立シグナルはありません。</td></tr>';
+      return;
+    }
+    const fmtOutcomeTd = (out) => {
+      if (!out || !Number.isFinite(out.returnPct)) {
+        return '<td class="py-2 px-3 font-mono-num text-right text-slate-500">—</td>';
+      }
+      const cls = out.returnPct > 0 ? 'text-emerald-400' : (out.returnPct < 0 ? 'text-rose-400' : 'text-slate-300');
+      return `<td class="py-2 px-3 font-mono-num text-right font-semibold ${cls}" title="${out.targetDate} 終値 ${fmtNum(out.targetClose)}">${fmtSigned(out.returnPct, 2)}%</td>`;
+    };
+    logBody.innerHTML = filtered.slice().reverse().map(s => {
+      const isBull = s.direction === 'Bullish';
+      const dirBadge = isBull
+        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+        : 'bg-rose-500/15 text-rose-300 border-rose-500/35';
+      const p1 = s.principles.liquidity;
+      const p2 = s.principles.fvgIr;
+      const p3 = s.principles.pd;
+      const p1Text = `${p1.kind} ${fmtNum(p1.level, 0)} (${p1.sweepDate?.slice(5) || ''})`;
+      const p2Text = p2.zone
+        ? `${p2.kind} ${fmtNum(p2.zone.bottom, 0)}〜${fmtNum(p2.zone.top, 0)} (${p2.touchDate?.slice(5) || ''})`
+        : `${p2.kind} ${fmtNum(p2.level, 0)} (${p2.touchDate?.slice(5) || ''})`;
+      const p3Text = `${p3.month} ${fmtNum(p3.pct, 1)}% (${p3.zone})`;
+      const maeCell = Number.isFinite(s.maxAdverse5dPct)
+        ? `<td class="py-2 px-3 font-mono-num text-right text-amber-300">${fmtNum(s.maxAdverse5dPct, 2)}%</td>`
+        : '<td class="py-2 px-3 font-mono-num text-right text-slate-500">—</td>';
+      return `
+        <tr class="hover:bg-slate-900/50 transition">
+          <td class="py-2 px-3 font-mono-num font-semibold text-slate-100 whitespace-nowrap">${s.date}</td>
+          <td class="py-2 px-3"><span class="text-[10px] font-semibold px-2 py-0.5 rounded border ${dirBadge}">${s.direction}</span></td>
+          <td class="py-2 px-3 font-mono-num text-right text-slate-200">${fmtNum(s.close)}</td>
+          <td class="py-2 px-3 text-slate-300" title="${p1.reason}">${p1Text}</td>
+          <td class="py-2 px-3 text-slate-300" title="${p2.reason}">${p2Text}</td>
+          <td class="py-2 px-3 font-mono-num text-slate-300 whitespace-nowrap" title="${p3.reason}">${p3Text}</td>
+          ${fmtOutcomeTd(s.outcomes[1])}
+          ${fmtOutcomeTd(s.outcomes[3])}
+          ${fmtOutcomeTd(s.outcomes[5])}
+          ${maeCell}
+        </tr>
+      `;
+    }).join('');
+  }
 }
 
 function renderScanner(smc) {
@@ -790,16 +1070,27 @@ function setupEvents() {
   // Tab switching
   document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      const tab = btn.dataset.tab;
-      state.activeTab = tab;
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-      ['overview', 'scanner', 'killzone', 'data'].forEach(v => {
-        const el = document.getElementById(`view-${v}`);
-        if (el) el.classList.toggle('hidden', v !== tab);
-      });
-      if (tab === 'overview') {
-        setTimeout(() => renderChartOnly(), 20);
+      switchTab(btn.dataset.tab);
+    });
+  });
+
+  // Dashboard -> Backtest Tab shortcut (delegated)
+  const latestSignalBox = document.getElementById('confluenceLatestSignal');
+  if (latestSignalBox) {
+    latestSignalBox.addEventListener('click', (e) => {
+      const jumpBtn = e.target.closest('[data-jump-tab]');
+      if (jumpBtn) {
+        switchTab(jumpBtn.dataset.jumpTab);
       }
+    });
+  }
+
+  // Backtest Log Direction Filters
+  document.querySelectorAll('.bt-filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.btFilter = btn.dataset.btFilter;
+      document.querySelectorAll('.bt-filter-btn').forEach(b => b.classList.toggle('active', b.dataset.btFilter === state.btFilter));
+      if (lastBacktest) renderBacktestView(lastBacktest);
     });
   });
 
