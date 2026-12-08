@@ -154,9 +154,9 @@ class TestFetchNikkei225(unittest.TestCase):
             self.assertIn("falling back to Yahoo Finance", err_text)
             self.assertNotIn(secret, err_text)
 
-    def test_default_days_limit_is_500_and_normalize_trims_to_limit(self):
-        self.assertEqual(mod.DAYS_LIMIT, 500)
-        start = dt.date(2025, 1, 1)
+    def test_default_days_limit_is_2500_and_normalize_trims_to_limit(self):
+        self.assertEqual(mod.DAYS_LIMIT, 2500)
+        start = dt.date(2019, 1, 1)
         rows = [
             {
                 "date": (start + dt.timedelta(days=i)).strftime("%Y-%m-%d"),
@@ -165,16 +165,20 @@ class TestFetchNikkei225(unittest.TestCase):
                 "l": 49500.0 + i,
                 "c": 50100.0 + i,
             }
-            for i in range(520)
+            for i in range(2520)
         ]
         normalized = mod.normalize_bars(rows)
-        self.assertEqual(len(normalized), 500)
+        self.assertEqual(len(normalized), 2500)
         self.assertEqual(normalized[0]["date"], rows[20]["date"])
         self.assertEqual(normalized[-1]["date"], rows[-1]["date"])
+        # 引数（環境変数 DAYS_LIMIT 経由の上書き想定）で任意の上限へ切り詰め可能
+        trimmed = mod.normalize_bars(rows, days_limit=500)
+        self.assertEqual(len(trimmed), 500)
+        self.assertEqual(trimmed[0]["date"], rows[-500]["date"])
 
-    def test_fetch_from_yahoo_n225_uses_5y_range_and_500_limit(self):
-        base_dt = dt.datetime(2025, 1, 1, 15, 0, tzinfo=mod.JST)
-        count = 515
+    def test_fetch_from_yahoo_n225_uses_10y_range_and_2500_limit(self):
+        base_dt = dt.datetime(2019, 1, 1, 15, 0, tzinfo=mod.JST)
+        count = 2515
         timestamps = [int((base_dt + dt.timedelta(days=i)).timestamp()) for i in range(count)]
         payload = {
             "chart": {
@@ -204,8 +208,8 @@ class TestFetchNikkei225(unittest.TestCase):
         with mock.patch.object(mod.urllib.request, "urlopen", side_effect=fake_urlopen):
             bars = mod.fetch_from_yahoo_n225()
             self.assertEqual(len(captured), 1)
-            self.assertIn("range=5y", captured[0])
-            self.assertEqual(len(bars), 500)
+            self.assertIn("range=10y", captured[0])
+            self.assertEqual(len(bars), 2500)
 
     def test_mark_provisional_before_and_after_1530_jst(self):
         sample = [

@@ -3,7 +3,7 @@
 日経平均株価 (NI225) の日足OHLCデータを取得し、nikkei225.json を生成するスクリプト。
 
 【データソース方針（OPEN-1 決定）】
-- 正式主系（デフォルト・キー不要）: Yahoo Finance Chart API (^N225) から直近 DAYS_LIMIT 営業日（デフォルト 500 営業日 ≒ 約2年分）の日足OHLCを取得します。
+- 正式主系（デフォルト・キー不要）: Yahoo Finance Chart API (^N225) から直近 DAYS_LIMIT 営業日（デフォルト 2500 営業日 ≒ 約10年分）の日足OHLCを取得します。
 - 休眠扱い（J-Quants 分岐）: J-Quants API には日経平均スポット指数が存在しないため、J-Quants 取得分岐は休眠扱いとしてコードのみ残置しています（v2 x-api-key 対応は将来の再検討事項）。
   - 環境変数 JQUANTS_REFRESH_TOKEN が明示的に設定された場合のみ休眠中の J-Quants (v1) 経路を試行し、失敗・バー不足時は警告を出して正式主系の Yahoo Finance (^N225) へフォールバックします。
 
@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 
 OUTPUT_PATH = os.environ.get("OUTPUT_PATH", "nikkei225.json")
-DAYS_LIMIT = int(os.environ.get("DAYS_LIMIT", "500"))
+DAYS_LIMIT = int(os.environ.get("DAYS_LIMIT", "2500"))
 JQUANTS_API_BASE = os.environ.get("JQUANTS_API_BASE", "https://api.jquants.com/v1").rstrip("/")
 JST = dt.timezone(dt.timedelta(hours=9))
 MARKET_CLOSE_TIME_JST = dt.time(15, 30)
@@ -167,7 +167,7 @@ def fetch_from_jquants(
     return normalize_bars(rows, days_limit=days_limit), code
 
 
-def fetch_from_yahoo_n225(range_str: str = "5y", days_limit: int = DAYS_LIMIT):
+def fetch_from_yahoo_n225(range_str: str = "10y", days_limit: int = DAYS_LIMIT):
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/%5EN225?interval=1d&range={range_str}"
     req = urllib.request.Request(
         url,

@@ -1581,3 +1581,470 @@ export function evaluateConfluenceStrict(rawBars, options = {}) {
     primaryDirection
   };
 }
+
+/**
+ * インデックス k 時点における直前の暦週（前週）の高値・安値を、
+ * 事前計算済み weekStarts 配列を用いて取得する（先読みなし）。
+ */
+function getPrevCalendarWeekAtCached(bars, weekStarts, k) {
+  const curWs = weekStarts[k];
+  if (!curWs) return null;
+  let targetWs = null;
+  let hi = -Infinity;
+  let lo = Infinity;
+  let firstDate = null;
+  let lastDate = null;
+  for (let i = k - 1; i >= 0; i--) {
+    const ws = weekStarts[i];
+    if (!ws || ws === curWs) continue;
+    if (targetWs === null) {
+      if (ws < curWs) {
+        targetWs = ws;
+      } else {
+        continue;
+      }
+    }
+    if (ws === targetWs) {
+      if (bars[i].h > hi) hi = bars[i].h;
+      if (bars[i].l < lo) lo = bars[i].l;
+      firstDate = bars[i].date;
+      if (!lastDate) lastDate = bars[i].date;
+    } else if (ws < targetWs) {
+      break;
+    }
+  }
+  if (targetWs === null) return null;
+  const label = firstDate === lastDate ? firstDate : `${firstDate}〜${lastDate.slice(5)}`;
+  return { hi, lo, label, period: targetWs };
+}
+
+/**
+ * インデックス endIdx 時点における直前の暦月（前月）の高値・安値を後方走査で取得する（先読みなし）。
+ */
+function getPrevCalendarMonthUpTo(bars, endIdx) {
+  if (endIdx < 1) return null;
+  const lastYM = String(bars[endIdx].date || '').slice(0, 7);
+  if (!lastYM) return null;
+  let targetYM = null;
+  let hi = -Infinity;
+  let lo = Infinity;
+  let barCount = 0;
+  for (let i = endIdx - 1; i >= 0; i--) {
+    const ym = String(bars[i].date || '').slice(0, 7);
+    if (!ym || ym === lastYM) continue;
+    if (targetYM === null) {
+      if (ym < lastYM) {
+        targetYM = ym;
+      } else {
+        continue;
+      }
+    }
+    if (ym === targetYM) {
+      if (bars[i].h > hi) hi = bars[i].h;
+      if (bars[i].l < lo) lo = bars[i].l;
+      barCount += 1;
+    } else if (ym < targetYM) {
+      break;
+    }
+  }
+  if (targetYM === null || barCount === 0) return null;
+  return { month: targetYM, hi, lo, eq: (hi + lo) / 2, barCount };
+}
+
+/**
+ * 確定足配列の全時点 t = 0..n-1 について、evaluateConfluenceStrict(confirmed.slice(0, t + 1)) と
+ * 数学的に厳密等価な判定をインクリメンタル状態更新で実行する（先読みなし・O(N^3) -> 実質 O(N)）。
+ *
+ * - 未スイープ Swing(BSL/SSL)、未突破の held IR、未全埋め FVG のみ増分維持する。
+ *   いずれも一度スイープ／突破／全埋めになると以降の全時点で二度と復活しない単調性を利用するため、
+ *   分析窓の切り捨て等は一切行わず evaluateConfluenceStrict と 100% 同一の結果を返す。
+ * - 成立日のみコールバック onSignal(t, strictResult) を呼び出す。
+ */
+export function scanConfluenceStrictIncremental(confirmedBars, onSignal) {
+  const bars = Array.isArray(confirmedBars) ? confirmedBars : [];
+  const total = bars.length;
+  if (total < 3) return;
+
+  const weekStarts = new Array(total);
+  const lastBslSweptAt = new Array(total).fill(null);
+  const lastSslSweptAt = new Array(total).fill(null);
+
+  let unsweptBsls = [];
+  let unsweptSsls = [];
+  let activeBearIrs = [];
+  let activeBullIrs = [];
+  let activeBearFvgs = [];
+  let activeBullFvgs = [];
+
+  for (let t = 0; t < total; t++) {
+    const bt = bars[t];
+    weekStarts[t] = getCalendarWeekStart(bt.date);
+
+    // 1) 既存未スイープ Swing のスイープ更新 (j = t >= i + 2)
+    if (unsweptBsls.length > 0) {
+      const nextBsls = [];
+      let sweptLast = null;
+      for (let i = 0; i < unsweptBsls.length; i++) {
+        const s = unsweptBsls[i];
+        if (bt.h > s.price) {
+          sweptLast = s;
+        } else {
+          nextBsls.push(s);
+        }
+      }
+      unsweptBsls = nextBsls;
+      if (sweptLast) lastBslSweptAt[t] = sweptLast;
+    }
+
+    if (unsweptSsls.length > 0) {
+      const nextSsls = [];
+      let sweptLast = null;
+      for (let i = 0; i < unsweptSsls.length; i++) {
+        const s = unsweptSsls[i];
+        if (bt.l < s.price) {
+          sweptLast = s;
+        } else {
+          nextSsls.push(s);
+        }
+      }
+      unsweptSsls = nextSsls;
+      if (sweptLast) lastSslSweptAt[t] = sweptLast;
+    }
+
+    // 2) 既存有効 IR の終値突破チェック (一度突破されたら以後永久に無効)
+    if (activeBearIrs.length > 0) {
+      const nextBearIrs = [];
+      for (let i = 0; i < activeBearIrs.length; i++) {
+        const r = activeBearIrs[i];
+        if (!(bt.c > r.price)) nextBearIrs.push(r);
+      }
+      activeBearIrs = nextBearIrs;
+    }
+    if (activeBullIrs.length > 0) {
+      const nextBullIrs = [];
+      for (let i = 0; i < activeBullIrs.length; i++) {
+        const r = activeBullIrs[i];
+        if (!(bt.c < r.price)) nextBullIrs.push(r);
+      }
+      activeBullIrs = nextBullIrs;
+    }
+
+    // 3) 既存未全埋め FVG の埋め率更新 (j = t >= i + 2; 全埋め>=99.5%は以後永久に全埋め)
+    if (activeBullFvgs.length > 0) {
+      const nextBullFvgs = [];
+      for (let i = 0; i < activeBullFvgs.length; i++) {
+        const f = activeBullFvgs[i];
+        if (bt.l < f.minTouch) f.minTouch = bt.l;
+        const fillPct = clamp(((f.top - f.minTouch) / (f.top - f.bottom)) * 100, 0, 100);
+        if (fillPct < 99.5) nextBullFvgs.push(f);
+      }
+      activeBullFvgs = nextBullFvgs;
+    }
+    if (activeBearFvgs.length > 0) {
+      const nextBearFvgs = [];
+      for (let i = 0; i < activeBearFvgs.length; i++) {
+        const f = activeBearFvgs[i];
+        if (bt.h > f.maxTouch) f.maxTouch = bt.h;
+        const fillPct = clamp(((f.maxTouch - f.bottom) / (f.top - f.bottom)) * 100, 0, 100);
+        if (fillPct < 99.5) nextBearFvgs.push(f);
+      }
+      activeBearFvgs = nextBearFvgs;
+    }
+
+    if (t < 2) continue;
+
+    // 4) 時点 t で新たに確定した 3本足 Swing / FVG / IR を追加
+    const bPrev2 = bars[t - 2];
+    const bPrev1 = bars[t - 1];
+
+    // 新規 Swing (中央足 idx = t - 1)
+    if (bPrev1.h > bPrev2.h && bPrev1.h > bt.h) {
+      unsweptBsls.push({ idx: t - 1, date: bPrev1.date, price: bPrev1.h });
+    }
+    if (bPrev1.l < bPrev2.l && bPrev1.l < bt.l) {
+      unsweptSsls.push({ idx: t - 1, date: bPrev1.date, price: bPrev1.l });
+    }
+
+    // 新規 FVG (中央足 idx = t - 1)
+    if (bPrev2.h < bt.l) {
+      const bottom = bPrev2.h;
+      const top = bt.l;
+      activeBullFvgs.push({
+        idx: t - 1,
+        date: bPrev1.date,
+        bottom,
+        top,
+        ce: (top + bottom) / 2,
+        minTouch: top
+      });
+    }
+    if (bPrev2.l > bt.h) {
+      const top = bPrev2.l;
+      const bottom = bt.h;
+      activeBearFvgs.push({
+        idx: t - 1,
+        date: bPrev1.date,
+        bottom,
+        top,
+        ce: (top + bottom) / 2,
+        maxTouch: bottom
+      });
+    }
+
+    // 新規 IR (i = t - 2, 中央足 idx = t - 1, 検証足 testIdx = t)
+    if (bPrev1.c > bPrev2.h) {
+      const line = bPrev2.h;
+      const tested = bt.l <= line * 1.001;
+      const held = tested && bt.c > line;
+      if (held) {
+        activeBullIrs.push({ idx: t - 1, testIdx: t, date: bPrev1.date, price: line });
+      }
+    }
+    if (bPrev1.c < bPrev2.l) {
+      const line = bPrev2.l;
+      const tested = bt.h >= line * 0.999;
+      const held = tested && bt.c < line;
+      if (held) {
+        activeBearIrs.push({ idx: t - 1, testIdx: t, date: bPrev1.date, price: line });
+      }
+    }
+
+    // 5) 原則3 (前月レンジ P/D) を先に評価し、成立余地のある方向のみ原則1・2を評価
+    const pm = getPrevCalendarMonthUpTo(bars, t);
+    if (!pm || !(pm.hi > pm.lo)) continue;
+
+    const confirmedClose = bt.c;
+    const pmPct = ((confirmedClose - pm.lo) / (pm.hi - pm.lo)) * 100;
+    const pmZone = pmPct >= 50 ? 'Premium' : 'Discount';
+    const bearPdOk = pmPct >= 50;
+    const bullPdOk = pmPct <= 50;
+
+    const n = t + 1;
+    const winStart = Math.max(1, n - 3);
+    const p2WinStart = Math.max(0, n - 3);
+
+    const bearRejectionIntact = (k, level) => {
+      for (let m = k; m < n; m++) {
+        if (!(bars[m].c < level)) return false;
+      }
+      return true;
+    };
+    const bullBounceIntact = (k, level) => {
+      for (let m = k; m < n; m++) {
+        if (!(bars[m].c > level)) return false;
+      }
+      return true;
+    };
+
+    let bearLiqMatch = null;
+    let bullLiqMatch = null;
+
+    if (bearPdOk || bullPdOk) {
+      for (let k = n - 1; k >= winStart; k--) {
+        const bk = bars[k];
+        const pw = getPrevCalendarWeekAtCached(bars, weekStarts, k);
+        const pdHigh = bars[k - 1].h;
+        const pdLow = bars[k - 1].l;
+        const pdDate = bars[k - 1].date;
+
+        if (bearPdOk && !bearLiqMatch) {
+          const bslSwing = lastBslSweptAt[k];
+          if (pw && bk.h > pw.hi && bearRejectionIntact(k, pw.hi)) {
+            bearLiqMatch = { kind: 'pwHigh', label: '前週高値(pwHigh)', level: pw.hi, levelDate: pw.label, sweepDate: bk.date };
+          } else if (bslSwing && bk.h > bslSwing.price && bearRejectionIntact(k, bslSwing.price)) {
+            bearLiqMatch = { kind: 'BSL', label: 'スイングハイ(BSL)', level: bslSwing.price, levelDate: bslSwing.date, sweepDate: bk.date };
+          } else if (bk.h > pdHigh && bearRejectionIntact(k, pdHigh)) {
+            bearLiqMatch = { kind: 'pdHigh', label: '前日高値(pdHigh)', level: pdHigh, levelDate: pdDate, sweepDate: bk.date };
+          }
+        }
+
+        if (bullPdOk && !bullLiqMatch) {
+          const sslSwing = lastSslSweptAt[k];
+          if (pw && bk.l < pw.lo && bullBounceIntact(k, pw.lo)) {
+            bullLiqMatch = { kind: 'pwLow', label: '前週安値(pwLow)', level: pw.lo, levelDate: pw.label, sweepDate: bk.date };
+          } else if (sslSwing && bk.l < sslSwing.price && bullBounceIntact(k, sslSwing.price)) {
+            bullLiqMatch = { kind: 'SSL', label: 'スイングロー(SSL)', level: sslSwing.price, levelDate: sslSwing.date, sweepDate: bk.date };
+          } else if (bk.l < pdLow && bullBounceIntact(k, pdLow)) {
+            bullLiqMatch = { kind: 'pdLow', label: '前日安値(pdLow)', level: pdLow, levelDate: pdDate, sweepDate: bk.date };
+          }
+        }
+
+        if ((!bearPdOk || bearLiqMatch) && (!bullPdOk || bullLiqMatch)) break;
+      }
+    }
+
+    let bearFvgIrMatch = null;
+    if (bearPdOk && bearLiqMatch) {
+      for (let i = activeBearIrs.length - 1; i >= 0; i--) {
+        const r = activeBearIrs[i];
+        const startCheck = Math.max(r.testIdx, p2WinStart);
+        for (let k = n - 1; k >= startCheck; k--) {
+          if (bars[k].h >= r.price * 0.999 && bars[k].c < r.price) {
+            bearFvgIrMatch = {
+              kind: 'Bearish IR',
+              level: r.price,
+              zone: null,
+              formDate: r.date,
+              touchDate: bars[k].date,
+              reason: `${bars[k].date}に有効Bearish IR ${fmtNum(r.price)} (${r.date}形成)へタッチ後に反落反応`
+            };
+            break;
+          }
+        }
+        if (bearFvgIrMatch) break;
+      }
+      if (!bearFvgIrMatch) {
+        for (let i = activeBearFvgs.length - 1; i >= 0; i--) {
+          const f = activeBearFvgs[i];
+          const startCheck = Math.max(f.idx + 2, p2WinStart);
+          for (let k = n - 1; k >= startCheck; k--) {
+            if (bars[k].h >= f.bottom && bars[k].l <= f.top) {
+              bearFvgIrMatch = {
+                kind: 'Bearish FVG',
+                level: f.ce,
+                zone: { bottom: f.bottom, top: f.top },
+                formDate: f.date,
+                touchDate: bars[k].date,
+                reason: `${bars[k].date}に未埋めBearish FVG ${fmtNum(f.bottom)}〜${fmtNum(f.top)} (${f.date}形成)ゾーン内へ滞在`
+              };
+              break;
+            }
+          }
+          if (bearFvgIrMatch) break;
+        }
+      }
+    }
+
+    let bullFvgIrMatch = null;
+    if (bullPdOk && bullLiqMatch) {
+      for (let i = activeBullIrs.length - 1; i >= 0; i--) {
+        const r = activeBullIrs[i];
+        const startCheck = Math.max(r.testIdx, p2WinStart);
+        for (let k = n - 1; k >= startCheck; k--) {
+          if (bars[k].l <= r.price * 1.001 && bars[k].c > r.price) {
+            bullFvgIrMatch = {
+              kind: 'Bullish IR',
+              level: r.price,
+              zone: null,
+              formDate: r.date,
+              touchDate: bars[k].date,
+              reason: `${bars[k].date}に有効Bullish IR ${fmtNum(r.price)} (${r.date}形成)へタッチ後に反発反応`
+            };
+            break;
+          }
+        }
+        if (bullFvgIrMatch) break;
+      }
+      if (!bullFvgIrMatch) {
+        for (let i = activeBullFvgs.length - 1; i >= 0; i--) {
+          const f = activeBullFvgs[i];
+          const startCheck = Math.max(f.idx + 2, p2WinStart);
+          for (let k = n - 1; k >= startCheck; k--) {
+            if (bars[k].l <= f.top && bars[k].h >= f.bottom) {
+              bullFvgIrMatch = {
+                kind: 'Bullish FVG',
+                level: f.ce,
+                zone: { bottom: f.bottom, top: f.top },
+                formDate: f.date,
+                touchDate: bars[k].date,
+                reason: `${bars[k].date}に未埋めBullish FVG ${fmtNum(f.bottom)}〜${fmtNum(f.top)} (${f.date}形成)ゾーン内へ滞在`
+              };
+              break;
+            }
+          }
+          if (bullFvgIrMatch) break;
+        }
+      }
+    }
+
+    const bullOk = bullPdOk && Boolean(bullLiqMatch) && Boolean(bullFvgIrMatch);
+    const bearOk = bearPdOk && Boolean(bearLiqMatch) && Boolean(bearFvgIrMatch);
+    if (!bullOk && !bearOk) continue;
+
+    const signals = [];
+    if (bullOk) signals.push('Bullish');
+    if (bearOk) signals.push('Bearish');
+
+    const result = { signals };
+    if (bullOk) {
+      result.bullish = {
+        direction: 'Bullish',
+        ok: true,
+        metCount: 3,
+        principles: {
+          liquidity: {
+            ok: true,
+            title: '原則1: SSLスイープ＋反発確定（直近3営業日以内）',
+            kind: bullLiqMatch.kind,
+            level: bullLiqMatch.level,
+            levelDate: bullLiqMatch.levelDate,
+            sweepDate: bullLiqMatch.sweepDate,
+            reason: `${bullLiqMatch.sweepDate}に${bullLiqMatch.label} ${fmtNum(bullLiqMatch.level)} (${bullLiqMatch.levelDate})をスイープ後、水準超で反発確定`
+          },
+          fvgIr: {
+            ok: true,
+            title: '原則2: 有効Bullish IR反応 / 未埋めBullish FVG滞在（直近3営業日以内）',
+            kind: bullFvgIrMatch.kind,
+            level: bullFvgIrMatch.level,
+            zone: bullFvgIrMatch.zone,
+            formDate: bullFvgIrMatch.formDate,
+            touchDate: bullFvgIrMatch.touchDate,
+            reason: bullFvgIrMatch.reason
+          },
+          pd: {
+            ok: true,
+            title: '原則3: 前月レンジ Discount 側（50%以下）',
+            month: pm.month,
+            high: pm.hi,
+            low: pm.lo,
+            eq: pm.eq,
+            pct: pmPct,
+            zone: pmZone,
+            reason: `${pm.month}レンジ (${fmtNum(pm.lo)}〜${fmtNum(pm.hi)}, Eq ${fmtNum(pm.eq)}) の ${fmtNum(pmPct, 1)}% (Discount 50%以下・成立)`
+          }
+        }
+      };
+    }
+    if (bearOk) {
+      result.bearish = {
+        direction: 'Bearish',
+        ok: true,
+        metCount: 3,
+        principles: {
+          liquidity: {
+            ok: true,
+            title: '原則1: BSLスイープ＋反落確定（直近3営業日以内）',
+            kind: bearLiqMatch.kind,
+            level: bearLiqMatch.level,
+            levelDate: bearLiqMatch.levelDate,
+            sweepDate: bearLiqMatch.sweepDate,
+            reason: `${bearLiqMatch.sweepDate}に${bearLiqMatch.label} ${fmtNum(bearLiqMatch.level)} (${bearLiqMatch.levelDate})をスイープ後、水準未満で反落確定`
+          },
+          fvgIr: {
+            ok: true,
+            title: '原則2: 有効Bearish IR反応 / 未埋めBearish FVG滞在（直近3営業日以内）',
+            kind: bearFvgIrMatch.kind,
+            level: bearFvgIrMatch.level,
+            zone: bearFvgIrMatch.zone,
+            formDate: bearFvgIrMatch.formDate,
+            touchDate: bearFvgIrMatch.touchDate,
+            reason: bearFvgIrMatch.reason
+          },
+          pd: {
+            ok: true,
+            title: '原則3: 前月レンジ Premium 側（50%以上）',
+            month: pm.month,
+            high: pm.hi,
+            low: pm.lo,
+            eq: pm.eq,
+            pct: pmPct,
+            zone: pmZone,
+            reason: `${pm.month}レンジ (${fmtNum(pm.lo)}〜${fmtNum(pm.hi)}, Eq ${fmtNum(pm.eq)}) の ${fmtNum(pmPct, 1)}% (Premium 50%以上・成立)`
+          }
+        }
+      };
+    }
+
+    onSignal(t, result);
+  }
+}

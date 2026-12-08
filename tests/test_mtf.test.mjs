@@ -27,7 +27,7 @@ const FIXTURE_11_12 = JSON.parse(
 const FIXTURE_10_12 = JSON.parse(
   fs.readFileSync(path.join(__dirname, 'fixtures/nikkei225_2026_10_12.json'), 'utf8')
 ).data;
-const PROD_500 = JSON.parse(
+const PROD_DATA = JSON.parse(
   fs.readFileSync(path.join(__dirname, '../nikkei225.json'), 'utf8')
 ).data;
 
@@ -178,22 +178,33 @@ test('TODO-3 集約正確性: FIXTURE_10_12 から月足3本が手計算と完�
   assert.equal(monthly[2].c, 59756.85);
 });
 
-test('TODO-3 欠落検知: 2026-12-07 欠落を含む本番500本および合成フィクスチャで partial が立ち欠落日が返る', () => {
-  // 1) 本番500本 (12-04 確定 → 12-08 provisional の間で 2026-12-07 が欠落)
-  const mtfProd = buildMultiTimeframeBars(PROD_500);
+test('TODO-3 欠落検知: 本番長期データおよび 2026-12-07 欠落合成フィクスチャで partial が立ち欠落日が返る', () => {
+  // 1) 本番長期データ (10年取得では 2026-12-07 が含まれ欠落解消、祝日等を含む平日欠落候補を検知)
+  const mtfProd = buildMultiTimeframeBars(PROD_DATA);
   assert.equal(mtfProd.dataQuality.hasMissingCandidates, true);
-  assert.ok(mtfProd.dataQuality.missingDates.includes('2026-12-07'), '本番500本で 2026-12-07 が検知されること');
-  assert.equal(mtfProd.dataQuality.latestMissingDate, '2026-12-07');
+  assert.equal(mtfProd.dataQuality.missingDates.includes('2026-12-07'), false, '10年取得データには 2026-12-07 が含まれること');
+  assert.equal(mtfProd.dataQuality.missingDates.length, 168);
+  assert.equal(mtfProd.dataQuality.latestMissingDate, '2026-11-23');
 
-  const decMonth = mtfProd.monthly.bars.find(b => b.period === '2026-12');
-  assert.ok(decMonth);
-  assert.equal(decMonth.partial, true);
-  assert.deepEqual(decMonth.missingDates, ['2026-12-07']);
+  const novMonth = mtfProd.monthly.bars.find(b => b.period === '2026-11');
+  assert.ok(novMonth);
+  assert.equal(novMonth.partial, true);
+  assert.deepEqual(novMonth.missingDates, ['2026-11-03', '2026-11-23']);
 
-  // UI 向け品質表示文言にも 2026-12-07 が含まれること
+  // UI 向け品質表示文言にも直近欠落候補 (2026-11-23) が含まれること
   const notice = formatDataQualityNotice(mtfProd.dataQuality);
   assert.equal(notice.visible, true);
-  assert.ok(notice.summary.includes('2026-12-07'));
+  assert.ok(notice.summary.includes('2026-11-23'));
+
+  // 1-b) 本番データから 2026-12-07 を抜いたケース（12-04 確定 → 12-08 provisional）で 2026-12-07 欠落を検知すること
+  const prodWithout1207 = PROD_DATA.filter(b => b.date !== '2026-12-07');
+  const mtfWithout1207 = buildMultiTimeframeBars(prodWithout1207);
+  assert.ok(mtfWithout1207.dataQuality.missingDates.includes('2026-12-07'));
+  assert.equal(mtfWithout1207.dataQuality.latestMissingDate, '2026-12-07');
+  const decMonthMissing = mtfWithout1207.monthly.bars.find(b => b.period === '2026-12');
+  assert.ok(decMonthMissing && decMonthMissing.partial === true);
+  assert.deepEqual(decMonthMissing.missingDates, ['2026-12-07']);
+  assert.ok(formatDataQualityNotice(mtfWithout1207.dataQuality).summary.includes('2026-12-07'));
 
   // 2) 12-04 確定 → 12-08 確定のフィクスチャでは 2026-12-07 週と 2026-12 月の両方に partial が立つ
   const fixtureWithGap = [
@@ -257,15 +268,15 @@ test('TODO-4 上位足検出アンカー: 完成した週足 FVG/IR および �
   );
   assert.equal(monthlyBearIrIncomplete, undefined, '進行中月(2026-12)を3本目に使う 月足 2026-11-01 Bearish IR は除外されること');
 
-  // 本番500本 (最終確定日 2026-12-04 金 / 12-08 は provisional):
-  // - 週足 2026-11-30(11/30〜12/04 金) は完成(108本すべて完成)、月足 2026-12 は進行中(26本中25本完成)
-  const smcProd = analyzeSMC(PROD_500);
-  assert.equal(smcProd.mtf.monthly.bars.length, 26);
-  assert.equal(smcProd.mtf.monthly.completedCount, 25);
+  // 本番長期データ (10年2441本 / 最終確定日 2026-12-07 月 / 12-08 は provisional):
+  // - 週足 2026-12-07(月) は進行中(522本中521本完成)、月足 2026-12 は進行中(121本中120本完成)
+  const smcProd = analyzeSMC(PROD_DATA);
+  assert.equal(smcProd.mtf.monthly.bars.length, 121);
+  assert.equal(smcProd.mtf.monthly.completedCount, 120);
   assert.equal(smcProd.mtf.monthly.hasIncomplete, true);
-  assert.equal(smcProd.mtf.weekly.bars.length, 108);
-  assert.equal(smcProd.mtf.weekly.completedCount, 108);
-  assert.equal(smcProd.mtf.weekly.hasIncomplete, false);
+  assert.equal(smcProd.mtf.weekly.bars.length, 522);
+  assert.equal(smcProd.mtf.weekly.completedCount, 521);
+  assert.equal(smcProd.mtf.weekly.hasIncomplete, true);
 
   const monthlyBullFvg = smcProd.mtf.monthly.fvgs.find(
     f => f.type === 'Bullish FVG' && f.date === '2025-10-01'
@@ -314,13 +325,20 @@ test('HTF スコア反映: 配点総枠(35/30/25/10)を維持したまま完成�
   assert.equal(smc10Mir.bias.components[3].score, 4);
   assert.equal(smc10Mir.bias.score, 64);
 
-  // 3) 本番500本: 進行中月(2026-12)除外により月足 Bearish IR(-4)は非適用、
-  //    完成週足 Bearish IR 突破 (+2) のみ適用 -> HTF -8 + (+2) = -6, 総合 -71
-  const smcProd = analyzeSMC(PROD_500);
-  assert.equal(smcProd.mtf.htfAdjustment.baseScore, -8);
+  // 3) 本番長期データ (最終確定 2026-12-07): 進行中月(2026-12)・進行中週(2026-12-07)除外、
+  //    完成週足 Bearish IR 突破 (+2) のみ適用 -> HTF -6 + (+2) = -4, 総合 -69
+  const smcProd = analyzeSMC(PROD_DATA);
+  assert.equal(smcProd.mtf.htfAdjustment.baseScore, -6);
   assert.equal(smcProd.mtf.htfAdjustment.delta, 2);
-  assert.equal(smcProd.bias.components[3].score, -6);
-  assert.equal(smcProd.bias.score, -71);
+  assert.equal(smcProd.bias.components[3].score, -4);
+  assert.equal(smcProd.bias.score, -69);
+
+  // 3-b) 同長期データを 2026-12-04 まででカットした場合は従来の 12-04 アンカー (-71) と完全一致
+  const smcProd1204 = analyzeSMC(PROD_DATA.filter(b => b.date <= '2026-12-04'));
+  assert.equal(smcProd1204.mtf.htfAdjustment.baseScore, -8);
+  assert.equal(smcProd1204.mtf.htfAdjustment.delta, 2);
+  assert.equal(smcProd1204.bias.components[3].score, -6);
+  assert.equal(smcProd1204.bias.score, -71);
 
   // 4) evaluateHtfMtfAdjustment の FVG ゾーン内 CE 反発/吸引ルール検証（月足 ±4/±2、週足 ±3/±1）
   const synthMonthly = analyzeTimeframeStructure([
@@ -339,7 +357,7 @@ test('HTF スコア反映: 配点総枠(35/30/25/10)を維持したまま完成�
 });
 
 test('時間足タブ切替 & 日足上位足オーバーレイ: モック Canvas で月足/週足/日足すべてエラーなく描画される', () => {
-  const smc = analyzeSMC(PROD_500);
+  const smc = analyzeSMC(PROD_DATA);
   const baseLayers = {
     liquidity: true,
     keyLevels: true,
@@ -351,10 +369,10 @@ test('時間足タブ切替 & 日足上位足オーバーレイ: モック Canva
     pd: true
   };
 
-  // 1) 日足タブ + 上位足オーバーレイ ON（本番500本では完成週足 Bearish IR 57,775 や週足 FVG・月足 BSL が可視帯に入り描画される）
+  // 1) 日足タブ + 上位足オーバーレイ ON（本番長期データでも初期表示は直近60本を維持し、完成週足 Bearish IR が描画される）
   const dailyMock = createMockCanvas();
   const dailyState = {
-    data: PROD_500,
+    data: PROD_DATA,
     timeframe: 'daily',
     layers: { ...baseLayers },
     bodyOnly: false,
@@ -365,7 +383,7 @@ test('時間足タブ切替 & 日足上位足オーバーレイ: モック Canva
   };
   const metaDaily = drawChart(dailyMock.canvas, smc, dailyState);
   assert.equal(metaDaily.timeframe, 'daily');
-  assert.equal(metaDaily.total, 500);
+  assert.equal(metaDaily.total, PROD_DATA.length);
   assert.equal(metaDaily.n, 60);
   const dailyTexts = dailyMock.fillTexts.map(t => t.text).join(' | ');
   assert.ok(dailyTexts.includes('[W] Bear IR'), '日足チャート上に完成週足 Bearish IR オーバーレイが描画されること');
@@ -382,10 +400,10 @@ test('時間足タブ切替 & 日足上位足オーバーレイ: モック Canva
   assert.equal(dailyOffTexts.includes('[M]'), false);
   assert.equal(dailyOffTexts.includes('[W]'), false);
 
-  // 2) 週足タブ
+  // 2) 週足タブ（最新週 2026-12-07 月曜1本は進行中ラベルが付く）
   const weeklyMock = createMockCanvas();
   const weeklyState = {
-    data: PROD_500,
+    data: PROD_DATA,
     timeframe: 'weekly',
     layers: { ...baseLayers },
     bodyOnly: false,
@@ -396,17 +414,17 @@ test('時間足タブ切替 & 日足上位足オーバーレイ: モック Canva
   };
   const metaWeekly = drawChart(weeklyMock.canvas, smc, weeklyState);
   assert.equal(metaWeekly.timeframe, 'weekly');
-  assert.equal(metaWeekly.total, 108);
+  assert.equal(metaWeekly.total, 522);
   assert.equal(metaWeekly.n, 52);
   const weeklyCtx = resolveChartTimeframeContext(smc, weeklyState);
-  assert.equal(weeklyCtx.bars.length, 108);
+  assert.equal(weeklyCtx.bars.length, 522);
   const weeklyTexts = weeklyMock.fillTexts.map(t => t.text).join(' | ');
-  assert.equal(weeklyTexts.includes('進行中'), false, '金曜確定済みの最新週(2026-11-30)には進行中ラベルが付かないこと');
+  assert.ok(weeklyTexts.includes('進行中'), '月曜1本のみの最新週(2026-12-07)に「進行中」ラベルが付くこと');
 
   // 3) 月足タブ（進行中月 2026-12 も表示用バーとして描画され「進行中」ラベルが付く）
   const monthlyMock = createMockCanvas();
   const monthlyState = {
-    data: PROD_500,
+    data: PROD_DATA,
     timeframe: 'monthly',
     layers: { ...baseLayers },
     bodyOnly: false,
@@ -417,7 +435,7 @@ test('時間足タブ切替 & 日足上位足オーバーレイ: モック Canva
   };
   const metaMonthly = drawChart(monthlyMock.canvas, smc, monthlyState);
   assert.equal(metaMonthly.timeframe, 'monthly');
-  assert.equal(metaMonthly.total, 26);
+  assert.equal(metaMonthly.total, 121);
   assert.equal(metaMonthly.n, 26);
   const monthlyTexts = monthlyMock.fillTexts.map(t => t.text).join(' | ');
   assert.ok(monthlyTexts.includes('2026-12'), '月足X軸に YYYY-MM 形式ラベルが描画されること');
@@ -449,8 +467,19 @@ test('Phase 2 追加決定: 進行中フラグ(incomplete)の境界条件（週�
 
   // 2) 金曜確定 (2026-12-04) + 翌週 provisional (2026-12-08) の場合:
   //    provisional は最新確定日を進めないが、12-04 が金曜なので 2026-11-30 週は完成(false)、2026-12 月は進行中(true)
-  const mtfProd = buildMultiTimeframeBars(PROD_500);
-  assert.equal(mtfProd.weekly.bars.every(b => b.incomplete === false), true);
+  const prodFriConfirmed = PROD_DATA.filter(b => b.date !== '2026-12-07');
+  const mtfProdFri = buildMultiTimeframeBars(prodFriConfirmed);
+  assert.equal(mtfProdFri.weekly.bars.every(b => b.incomplete === false), true);
+  assert.equal(mtfProdFri.monthly.bars.slice(0, -1).every(b => b.incomplete === false), true);
+  assert.equal(mtfProdFri.monthly.bars[mtfProdFri.monthly.bars.length - 1].period, '2026-12');
+  assert.equal(mtfProdFri.monthly.bars[mtfProdFri.monthly.bars.length - 1].incomplete, true);
+
+  // 2-b) 月曜確定 (2026-12-07) + 火曜 provisional (2026-12-08) の本番データそのままでは
+  //      最新週 (2026-12-07) と最新月 (2026-12) の両方が進行中 (incomplete: true)
+  const mtfProd = buildMultiTimeframeBars(PROD_DATA);
+  assert.equal(mtfProd.weekly.bars.slice(0, -1).every(b => b.incomplete === false), true);
+  assert.equal(mtfProd.weekly.bars[mtfProd.weekly.bars.length - 1].period, '2026-12-07');
+  assert.equal(mtfProd.weekly.bars[mtfProd.weekly.bars.length - 1].incomplete, true);
   assert.equal(mtfProd.monthly.bars.slice(0, -1).every(b => b.incomplete === false), true);
   assert.equal(mtfProd.monthly.bars[mtfProd.monthly.bars.length - 1].period, '2026-12');
   assert.equal(mtfProd.monthly.bars[mtfProd.monthly.bars.length - 1].incomplete, true);

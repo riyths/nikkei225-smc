@@ -1,4 +1,4 @@
-import { filterConfirmedBars, evaluateConfluenceStrict } from './smc_engine.js';
+import { filterConfirmedBars, scanConfluenceStrictIncremental } from './smc_engine.js';
 
 export const BACKTEST_HORIZONS = [1, 3, 5];
 export const REGIME_SMA_PERIOD = 200;
@@ -390,12 +390,7 @@ export function runBacktest(rawBars, options = {}) {
   const regimes = classifyRegimes(confirmed, smaPeriod);
   const signals = [];
 
-  for (let t = 0; t < n; t++) {
-    // 先読みリーク防止: 必ず時点 t までの確定足 bars[0..t] のみを入力とする
-    const slice = confirmed.slice(0, t + 1);
-    const strict = evaluateConfluenceStrict(slice);
-    if (!strict.hasSignal) continue;
-
+  scanConfluenceStrictIncremental(confirmed, (t, strict) => {
     const regInfo = regimes[t];
     for (const direction of strict.signals) {
       const forward = evaluateForwardOutcomes(confirmed, t, direction, horizons);
@@ -416,7 +411,7 @@ export function runBacktest(rawBars, options = {}) {
         maxAdverse5dDetail: forward.maxAdverse5dDetail
       });
     }
-  }
+  });
 
   const summary = summarizeBacktestSignals(signals, horizons);
   const baselines = computeRegimeBaselines(confirmed, regimes, horizons);

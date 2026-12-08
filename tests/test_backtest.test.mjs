@@ -21,7 +21,7 @@ import {
 import { state, renderAll } from '../js/main.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PROD_500 = JSON.parse(
+const PROD_DATA = JSON.parse(
   fs.readFileSync(path.join(__dirname, '../nikkei225.json'), 'utf8')
 ).data;
 
@@ -185,7 +185,7 @@ test('厳密判定単体テスト: 1原則欠け（原則1欠け・原則2欠け
 });
 
 test('先読み防止テスト: データを途中で切り取っても、および将来データを改変しても、それ以前の成立日判定が変わらない', () => {
-  const confirmed = filterConfirmedBars(PROD_500).confirmed;
+  const confirmed = filterConfirmedBars(PROD_DATA).confirmed;
   const fullBt = runBacktest(confirmed);
 
   const simplify = (sigs) => sigs.map(s => ({
@@ -202,7 +202,7 @@ test('先読み防止テスト: データを途中で切り取っても、およ
     p3Pct: Number(s.principles.pd.pct.toFixed(6))
   }));
 
-  for (const cutoff of [120, 250, 380, 460]) {
+  for (const cutoff of [120, 600, 1400, 2200]) {
     const truncated = confirmed.slice(0, cutoff);
     const cutoffDate = truncated[truncated.length - 1].date;
 
@@ -354,53 +354,80 @@ test('集計計算テスト: 既知の小規模データで方向調整済みリ
   assert.equal(sum.all.maxAdverse5d.maxPct, 5.0);
 });
 
-test('本番データ (nikkei225.json) での厳密判定置き換え・スコア不変性・バックテスト性能検証', () => {
-  const smc = analyzeSMC(PROD_500);
+test('本番データ (nikkei225.json) での厳密判定置き換え・スコア不変性・バックテスト性能および逐次等価性検証', () => {
+  const smc = analyzeSMC(PROD_DATA);
 
   // 旧 confluences は廃止され、厳密判定 confluenceStrict に置き換わっていること
   assert.equal('confluences' in smc, false);
   assert.ok(smc.confluenceStrict);
-  assert.equal(smc.confluenceStrict.date, '2026-12-04');
+  assert.equal(smc.confluenceStrict.date, '2026-12-07');
   assert.equal(smc.confluenceStrict.bearish.ok, false);
-  assert.equal(smc.confluenceStrict.bearish.metCount, 1);
+  assert.equal(smc.confluenceStrict.bearish.metCount, 2);
   assert.equal(smc.confluenceStrict.bearish.principles.liquidity.ok, true);
-  assert.equal(smc.confluenceStrict.bearish.principles.fvgIr.ok, false);
+  assert.equal(smc.confluenceStrict.bearish.principles.fvgIr.ok, true);
   assert.equal(smc.confluenceStrict.bearish.principles.pd.ok, false);
   assert.equal(smc.confluenceStrict.bullish.ok, false);
-  assert.equal(smc.confluenceStrict.bullish.metCount, 1);
+  assert.equal(smc.confluenceStrict.bullish.metCount, 2);
+  assert.equal(smc.confluenceStrict.bullish.principles.liquidity.ok, false);
+  assert.equal(smc.confluenceStrict.bullish.principles.fvgIr.ok, true);
   assert.equal(smc.confluenceStrict.bullish.principles.pd.ok, true);
 
-  // バイアススコア・配点枠は一切変更されていないこと
-  assert.equal(smc.bias.score, -71);
+  // バイアススコア・配点枠（最新確定 12-07 は -69、12-04 時点スライスは従来どおり -71）
+  assert.equal(smc.bias.score, -69);
   assert.deepEqual(smc.bias.components.map(c => c.max), [35, 30, 25, 10]);
+  const smc1204 = analyzeSMC(PROD_DATA.filter(b => b.date <= '2026-12-04'));
+  assert.equal(smc1204.bias.score, -71);
 
-  // 本番500本フルバックテストの再現性と計算時間（数秒以内）
-  const bt = runBacktest(PROD_500);
-  assert.equal(bt.meta.confirmedCount, 499);
+  // 本番10年 (2441本) フルバックテストの再現性と計算時間（高速化により数秒以内）
+  const bt = runBacktest(PROD_DATA);
+  assert.equal(bt.meta.confirmedCount, 2440);
   assert.equal(bt.meta.hasProvisional, true);
-  assert.ok(bt.meta.elapsedMs < 3000, `500本バックテストが3秒以内に完了すること (実測 ${bt.meta.elapsedMs.toFixed(1)}ms)`);
+  assert.ok(bt.meta.elapsedMs < 3000, `10年バックテストが3秒以内に完了すること (実測 ${bt.meta.elapsedMs.toFixed(1)}ms)`);
   assert.equal(bt.summary.all.totalSignals, bt.summary.bullish.totalSignals + bt.summary.bearish.totalSignals);
-  assert.equal(bt.summary.all.totalSignals, 64);
-  assert.equal(bt.summary.bullish.totalSignals, 25);
-  assert.equal(bt.summary.bearish.totalSignals, 39);
+  assert.equal(bt.summary.all.totalSignals, 592);
+  assert.equal(bt.summary.bullish.totalSignals, 223);
+  assert.equal(bt.summary.bearish.totalSignals, 369);
   assert.equal(bt.latestSignal.date, '2026-11-25');
   assert.equal(bt.latestSignal.direction, 'Bullish');
 
   // レジーム別集計・営業日数・合計一致の検証
   assert.equal(bt.meta.regimeSmaPeriod, 200);
-  assert.deepEqual(bt.meta.regimeDayCounts, { uptrend: 279, downtrend: 21, unclassified: 199 });
+  assert.deepEqual(bt.meta.regimeDayCounts, { uptrend: 1603, downtrend: 638, unclassified: 199 });
   assert.equal(
     bt.regimeSummary.uptrend.all.totalSignals +
       bt.regimeSummary.downtrend.all.totalSignals +
       bt.regimeSummary.unclassified.all.totalSignals,
     bt.summary.all.totalSignals
   );
-  assert.equal(bt.regimeSummary.uptrend.bullish.totalSignals, 22);
-  assert.equal(bt.regimeSummary.uptrend.bearish.totalSignals, 9);
-  assert.equal(bt.regimeSummary.downtrend.bullish.totalSignals, 1);
-  assert.equal(bt.regimeSummary.downtrend.bearish.totalSignals, 0);
-  assert.equal(bt.regimeSummary.unclassified.bullish.totalSignals, 2);
-  assert.equal(bt.regimeSummary.unclassified.bearish.totalSignals, 30);
+  assert.equal(bt.regimeSummary.uptrend.bullish.totalSignals, 85);
+  assert.equal(bt.regimeSummary.uptrend.bearish.totalSignals, 271);
+  assert.equal(bt.regimeSummary.downtrend.bullish.totalSignals, 117);
+  assert.equal(bt.regimeSummary.downtrend.bearish.totalSignals, 71);
+  assert.equal(bt.regimeSummary.unclassified.bullish.totalSignals, 21);
+  assert.equal(bt.regimeSummary.unclassified.bearish.totalSignals, 27);
+
+  // インクリメンタル最適化と素朴な evaluateConfluenceStrict(slice) の厳密等価性検証（直近500本で全営業日照合）
+  const sample500 = PROD_DATA.slice(-500);
+  const sampleConfirmed = filterConfirmedBars(sample500).confirmed;
+  const optBt = runBacktest(sample500);
+  const naiveSigs = [];
+  for (let t = 0; t < sampleConfirmed.length; t++) {
+    const s = evaluateConfluenceStrict(sampleConfirmed.slice(0, t + 1));
+    if (!s.hasSignal) continue;
+    for (const dir of s.signals) {
+      naiveSigs.push({
+        index: t,
+        date: sampleConfirmed[t].date,
+        direction: dir,
+        principles: (dir === 'Bullish' ? s.bullish : s.bearish).principles
+      });
+    }
+  }
+  assert.deepEqual(
+    optBt.signals.map(s => ({ index: s.index, date: s.date, direction: s.direction, principles: s.principles })),
+    naiveSigs,
+    'インクリメンタル高速化が evaluateConfluenceStrict 素朴実行と100%完全一致すること'
+  );
 });
 
 test('レジーム分類単体テスト: 200日SMA上下判定・境界一致・200本未満は分類不能・先読みなし', () => {
@@ -641,7 +668,7 @@ test('UI レンダリング検証 (Node DOM モック): ダッシュボード厳
   };
 
   try {
-    state.data = PROD_500.map(b => ({ ...b }));
+    state.data = PROD_DATA.map(b => ({ ...b }));
     state.activeTab = 'backtest';
     state.btFilter = 'all';
     renderAll();
@@ -655,29 +682,29 @@ test('UI レンダリング検証 (Node DOM モック): ダッシュボード厳
     assert.ok(elements.get('confluenceList').innerHTML.includes('Discount 50%未満・不成立'));
 
     // バックテストタブ表示
-    assert.ok(elements.get('btMetaSummary').textContent.includes('確定足 499本'));
-    assert.ok(elements.get('btKpiRow').innerHTML.includes('64件'));
+    assert.ok(elements.get('btMetaSummary').textContent.includes('確定足 2440本'));
+    assert.ok(elements.get('btKpiRow').innerHTML.includes('592件'));
     assert.ok(elements.get('btSummaryTableBody').innerHTML.includes('Bullish (買い)'));
     assert.ok(elements.get('btSummaryTableBody').innerHTML.includes('Bearish (売り)'));
-    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('上昇局面 279日 (31件)'));
-    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('下落局面 21日 (1件)'));
-    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('分類不能 199日 (32件)'));
+    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('上昇局面 1603日 (356件)'));
+    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('下落局面 638日 (188件)'));
+    assert.ok(elements.get('btRegimeMeta').innerHTML.includes('分類不能 199日 (48件)'));
     assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('上昇局面'));
     assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('下落局面'));
     assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('分類不能'));
     assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('基準'));
     assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('超過'));
-    assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('0件'));
-    assert.equal(elements.get('btLogCount').textContent, '64件');
+    assert.ok(elements.get('btRegimeTableBody').innerHTML.includes('71件'));
+    assert.equal(elements.get('btLogCount').textContent, '592件');
     assert.ok(elements.get('btSignalTableBody').innerHTML.includes('2026-11-25'));
     assert.ok(elements.get('btSignalTableBody').innerHTML.includes('>上昇<'));
     assert.ok(elements.get('btSignalTableBody').innerHTML.includes('>下落<'));
     assert.ok(elements.get('btSignalTableBody').innerHTML.includes('>分類不能<'));
 
-    // フィルタを Bullish のみに変更して再描画（キャッシュ利用・25件に絞り込み）
+    // フィルタを Bullish のみに変更して再描画（キャッシュ利用・223件に絞り込み）
     state.btFilter = 'Bullish';
     renderAll();
-    assert.equal(elements.get('btLogCount').textContent, '25件');
+    assert.equal(elements.get('btLogCount').textContent, '223件');
   } finally {
     globalThis.document = prevDocument;
     state.data = prevData;

@@ -60,6 +60,9 @@ let lastSmc = null;
 let lastWhatIf = null;
 let lastBacktest = null;
 let lastBacktestDataKey = '';
+let lastRenderedBacktest = null;
+let lastRenderedBtFilter = null;
+let lastRenderedBtLogBody = null;
 let isDraggingChart = false;
 let dragStartX = 0;
 let dragStartViewStart = 0;
@@ -722,6 +725,17 @@ function fmtPctCell(val, signed = false) {
 
 function renderBacktestView(backtest) {
   if (!backtest) return;
+  const logBodyEl = document.getElementById('btSignalTableBody');
+  if (
+    lastRenderedBacktest === backtest &&
+    lastRenderedBtFilter === state.btFilter &&
+    lastRenderedBtLogBody === logBodyEl
+  ) {
+    return;
+  }
+  lastRenderedBacktest = backtest;
+  lastRenderedBtFilter = state.btFilter;
+  lastRenderedBtLogBody = logBodyEl;
   const { meta, signals, summary, regimeSummary } = backtest;
 
   const metaEl = document.getElementById('btMetaSummary');
