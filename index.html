@@ -384,6 +384,7 @@
               </h3>
               <span id="confluenceVerdictBadge" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 whitespace-nowrap">—</span>
             </div>
+            <p class="text-[10px] text-slate-400 leading-snug">原則2: Bearish は有効IR反応のみ ／ Bullish は有効IR反応または鮮度10営業日以内の未埋めFVG滞在</p>
             <div id="confluenceLatestSignal" class="rounded-lg px-2.5 py-2 bg-slate-900/80 border border-slate-800 text-[11px] text-slate-300"></div>
             <div id="confluenceList" class="space-y-2.5 text-xs"></div>
           </div>
@@ -468,11 +469,11 @@
         <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
           <div class="rounded-lg p-2.5 bg-emerald-950/20 border border-emerald-500/30 text-slate-300 leading-relaxed">
             <span class="font-bold text-emerald-300">Bullish 成立（3原則同時）:</span>
-            ① SSL（pdLow/pwLow/スイングロー）のスイープ＋反発確定（終値＞水準、直近3営業日以内） ／ ② 有効Bullish IRへのタッチ反応（直近3営業日以内） ／ ③ 前月レンジ Discount 側（50%以下）
+            ① SSL（pdLow/pwLow/スイングロー）のスイープ＋反発確定（終値＞水準、直近3営業日以内） ／ ② 有効Bullish IRへのタッチ反応、または鮮度10営業日以内（形成確定日から10営業日以内）の未埋めBullish FVG滞在（直近3営業日以内） ／ ③ 前月レンジ Discount 側（50%以下）
           </div>
           <div class="rounded-lg p-2.5 bg-rose-950/20 border border-rose-500/30 text-slate-300 leading-relaxed">
             <span class="font-bold text-rose-300">Bearish 成立（3原則同時）:</span>
-            ① BSL（pdHigh/pwHigh/スイングハイ）のスイープ＋反落確定（終値＜水準、直近3営業日以内） ／ ② 有効Bearish IRへのタッチ反応（直近3営業日以内） ／ ③ 前月レンジ Premium 側（50%以上）
+            ① BSL（pdHigh/pwHigh/スイングハイ）のスイープ＋反落確定（終値＜水準、直近3営業日以内） ／ ② 有効Bearish IRへのタッチ反応のみ（直近3営業日以内・FVG滞在は対象外） ／ ③ 前月レンジ Premium 側（50%以上）
           </div>
         </div>
       </div>
@@ -553,7 +554,7 @@
                 <th class="py-2.5 px-3 font-medium">レジーム</th>
                 <th class="py-2.5 px-3 font-medium text-right">終値</th>
                 <th class="py-2.5 px-3 font-medium">原則1: Liquidity</th>
-                <th class="py-2.5 px-3 font-medium">原則2: 有効IR反応</th>
+                <th class="py-2.5 px-3 font-medium">原則2: IR / 鮮度FVG</th>
                 <th class="py-2.5 px-3 font-medium">原則3: 前月P/D</th>
                 <th class="py-2.5 px-3 font-medium text-right">翌1日</th>
                 <th class="py-2.5 px-3 font-medium text-right">翌3日</th>

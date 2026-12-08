@@ -965,7 +965,9 @@ function renderBacktestView(backtest) {
       const p2 = s.principles.fvgIr;
       const p3 = s.principles.pd;
       const p1Text = `${p1.kind} ${fmtNum(p1.level, 0)} (${p1.sweepDate?.slice(5) || ''})`;
-      const p2Text = `${p2.kind} ${fmtNum(p2.level, 0)} (${p2.touchDate?.slice(5) || ''})`;
+      const p2Text = p2.zone
+        ? `${p2.kind}${Number.isFinite(p2.ageDays) ? `(鮮度${p2.ageDays}日)` : ''} ${fmtNum(p2.zone.bottom, 0)}〜${fmtNum(p2.zone.top, 0)} (${p2.touchDate?.slice(5) || ''})`
+        : `${p2.kind} ${fmtNum(p2.level, 0)} (${p2.touchDate?.slice(5) || ''})`;
       const p3Text = `${p3.month} ${fmtNum(p3.pct, 1)}% (${p3.zone})`;
       const maeCell = Number.isFinite(s.maxAdverse5dPct)
         ? `<td class="py-2 px-3 font-mono-num text-right text-amber-300">${fmtNum(s.maxAdverse5dPct, 2)}%</td>`
