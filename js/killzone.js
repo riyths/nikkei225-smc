@@ -203,20 +203,26 @@ export function updateClocksAndKillzones(state, now = new Date()) {
   const bar = document.getElementById('kzTimelineBar');
   if (bar) {
     let html = '';
-    // Nikkei Cash band 09:00-15:30
-    html += `<div class="absolute bottom-0 h-3 bg-slate-700/80 border-t border-slate-500/50 text-[9px] text-slate-200 px-1 truncate" style="left:${(9 / 24) * 100}%;width:${(6.5 / 24) * 100}%">東証現物</div>`;
+    // Nikkei Cash band 09:00-15:30（コントラストを上げて判読可能に）
+    html += `<div class="absolute bottom-0 h-3 bg-slate-600/90 border-t border-slate-400/70 text-[9px] font-semibold text-slate-50 px-1 truncate" title="東証現物 09:00-15:30 JST" style="left:${(9 / 24) * 100}%;width:${(6.5 / 24) * 100}%">東証現物</div>`;
     kzs.forEach(k => {
       const s = ((k.startH % 24) + 24) % 24;
       const dur = k.endH - k.startH;
       const posCls = k.lane === 'overlap' ? 'top-4 h-5' : 'top-0 h-5';
-      const label = k.shortName || k.name.split(' ')[0];
+      const fullLabel = k.shortName || k.name.split(' ')[0];
+      const seg = (leftH, widthH, withLabel) => {
+        // 狭いセグメント（24時跨ぎの端など）は略称にし、全文は title で示す
+        const label = !withLabel ? '' : (widthH / 24 < 0.11 ? fullLabel.replace('London Close', 'LC').replace(' KZ', '') : fullLabel);
+        return `<div class="absolute ${posCls} border ${k.color} flex items-center justify-center text-[8px] sm:text-[9px] font-semibold ${k.textCol} truncate px-0.5" title="${k.name} (${k.jstText})" style="left:${(leftH / 24) * 100}%;width:${(widthH / 24) * 100}%">${label}</div>`;
+      };
       if (s + dur <= 24) {
-        html += `<div class="absolute ${posCls} border ${k.color} flex items-center justify-center text-[9px] font-semibold ${k.textCol} truncate px-1" style="left:${(s / 24) * 100}%;width:${(dur / 24) * 100}%">${label}</div>`;
+        html += seg(s, dur, true);
       } else {
         const part1 = 24 - s;
         const part2 = dur - part1;
-        html += `<div class="absolute ${posCls} border ${k.color} flex items-center justify-center text-[9px] font-semibold ${k.textCol} truncate px-1" style="left:${(s / 24) * 100}%;width:${(part1 / 24) * 100}%">${label}</div>`;
-        html += `<div class="absolute ${posCls} border ${k.color}" style="left:0%;width:${(part2 / 24) * 100}%"></div>`;
+        // ラベルは広い方のセグメントへ（00:00付近の窮屈さ回避）
+        html += seg(s, part1, part1 >= part2);
+        html += seg(0, part2, part2 > part1);
       }
     });
     // Current JST marker

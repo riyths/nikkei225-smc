@@ -21,8 +21,11 @@ import {
 import { state, renderAll } from '../js/main.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// 本番データのスナップショット（2026-12-08 時点、最終足 provisional）。
+// nikkei225.json は毎日更新されるため、特定日時点の値を assert するテストは
+// ライブファイルではなくこのフィクスチャを読むこと（更新のたびに壊れるため）。
 const PROD_DATA = JSON.parse(
-  fs.readFileSync(path.join(__dirname, '../nikkei225.json'), 'utf8')
+  fs.readFileSync(path.join(__dirname, 'fixtures/nikkei225_prod_2026-12-08.json'), 'utf8')
 ).data;
 
 /**

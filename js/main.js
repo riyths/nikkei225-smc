@@ -156,16 +156,128 @@ const TIMEFRAME_TITLES = {
  */
 export function formatDataQualityNotice(dataQuality) {
   if (!dataQuality || !dataQuality.hasMissingCandidates) {
-    return { visible: false, summary: '', detail: '' };
+    return { visible: false, severity: 'none', summary: '', detail: '' };
   }
-  const latest = dataQuality.latestMissingDate || dataQuality.missingDates[dataQuality.missingDates.length - 1] || '';
-  const total = dataQuality.missingDates.length;
-  const recentText = (dataQuality.recentMissingDates || []).join(', ');
-  const summary = total === 1
-    ? `データ欠落候補あり（例: ${latest} ※祝日含む）`
-    : `データ欠落候補あり（例: ${latest} ほか全${total}日 ※祝日含む）`;
-  const detail = `直近候補: ${recentText} / partial 週:${dataQuality.partialWeeklyCount} 月:${dataQuality.partialMonthlyCount}`;
-  return { visible: true, summary, detail };
+  const cls = dataQuality.classification || { holidayDates: [], nonHolidayDates: dataQuality.missingDates, anomalousDates: [], maxRunLength: 0 };
+  const holidayCount = cls.holidayDates.length;
+  const nonHoliday = cls.nonHolidayDates || [];
+  const partialText = `partial 週:${dataQuality.partialWeeklyCount} 月:${dataQuality.partialMonthlyCount}`;
+
+  // 異常欠損（祝日を除く連続5営業日以上）だけを警告バナーにする
+  if (cls.anomalousDates && cls.anomalousDates.length > 0) {
+    const latest = cls.anomalousDates[cls.anomalousDates.length - 1];
+    return {
+      visible: true,
+      severity: 'warning',
+      summary: `データ異常欠損の疑い: 祝日を除く連続${cls.maxRunLength}営業日の欠落（直近 ${latest}）`,
+      detail: `異常欠落: ${cls.anomalousDates.slice(-5).join(', ')} / ${partialText}`
+    };
+  }
+
+  // 祝日・休場日のみ（または短い欠落）は折りたたみ情報表示に留める
+  if (nonHoliday.length === 0) {
+    return {
+      visible: true,
+      severity: 'info',
+      summary: `休場日 ${holidayCount}日（祝日・年末年始、警告なし）`,
+      detail: partialText
+    };
+  }
+  const latestNonHoliday = nonHoliday[nonHoliday.length - 1];
+  return {
+    visible: true,
+    severity: 'info',
+    summary: `欠落候補 ${nonHoliday.length}日（直近 ${latestNonHoliday}、祝日${holidayCount}日は除外）`,
+    detail: `非祝日候補: ${nonHoliday.slice(-5).reverse().join(', ')} / ${partialText}`
+  };
+}
+
+/**
+ * 総合バイアスと「一石三鳥」厳密判定が逆方向の場合の統合ステータス文言を返す。
+ * 表示専用であり、バイアス・厳密判定のロジックは変更しない。
+ */
+export function formatIntegratedStatus(smc) {
+  const score = smc?.bias?.score;
+  const strict = smc?.confluenceStrict;
+  if (!Number.isFinite(score) || !strict) return null;
+  if (score >= 16 && strict.bearish?.ok) {
+    return {
+      text: '⚠ バイアスは上昇だが転換／利確警戒シグナル点灯中（Bearish 一石三鳥 3/3 成立）',
+      cls: 'bg-amber-500/15 text-amber-200 border-amber-500/45'
+    };
+  }
+  if (score <= -16 && strict.bullish?.ok) {
+    return {
+      text: '⚠ バイアスは下落だが反転／買戻し警戒シグナル点灯中（Bullish 一石三鳥 3/3 成立）',
+      cls: 'bg-amber-500/15 text-amber-200 border-amber-500/45'
+    };
+  }
+  if (strict.bearish?.ok && strict.bullish?.ok) {
+    return {
+      text: '⚠ 一石三鳥が両方向で成立中（方向の拮抗に注意）',
+      cls: 'bg-amber-500/15 text-amber-200 border-amber-500/45'
+    };
+  }
+  return null;
+}
+
+/**
+ * シナリオ無効化ラインの表示文言。判定ロジックは変更せず、現在値が既に
+ * 突破している場合は「突破済」と次の候補水準を併記する（自動繰上げはしない）。
+ */
+export function formatInvalidationDisplay(smc, direction) {
+  const base = direction === 'bearish'
+    ? smc?.scenarios?.bearish?.invalidation
+    : smc?.scenarios?.bullish?.invalidation;
+  if (!base || !smc?.keyLevels || !Number.isFinite(smc.curPrice)) return base || '';
+  const cur = smc.curPrice;
+  const kl = smc.keyLevels;
+
+  const candidatesAbove = [
+    { label: 'pdHigh', price: kl.pdHigh?.price },
+    { label: 'pwHigh', price: kl.pwHigh?.price },
+    { label: 'pmHigh', price: kl.pmHigh?.price },
+    ...(smc.recentBearIr ? [{ label: '日足Bearish IR', price: smc.recentBearIr.price }] : []),
+    ...(smc.mtf?.weekly?.recentBearIr ? [{ label: '[W] Bearish IR', price: smc.mtf.weekly.recentBearIr.price }] : []),
+    ...(smc.mtf?.monthly?.recentBearIr ? [{ label: '[M] Bearish IR', price: smc.mtf.monthly.recentBearIr.price }] : []),
+    ...(smc.swings || []).filter(s => s.type === 'BSL' && !s.swept).map(s => ({ label: 'BSL', price: s.price }))
+  ].filter(c => Number.isFinite(c.price)).sort((a, b) => a.price - b.price);
+
+  const candidatesBelow = [
+    { label: 'pdLow', price: kl.pdLow?.price },
+    { label: 'pwLow', price: kl.pwLow?.price },
+    { label: 'pmLow', price: kl.pmLow?.price },
+    ...(smc.recentBullIr ? [{ label: '日足Bullish IR', price: smc.recentBullIr.price }] : []),
+    ...(smc.mtf?.weekly?.recentBullIr ? [{ label: '[W] Bullish IR', price: smc.mtf.weekly.recentBullIr.price }] : []),
+    ...(smc.mtf?.monthly?.recentBullIr ? [{ label: '[M] Bullish IR', price: smc.mtf.monthly.recentBullIr.price }] : []),
+    ...(smc.swings || []).filter(s => s.type === 'SSL' && !s.swept).map(s => ({ label: 'SSL', price: s.price }))
+  ].filter(c => Number.isFinite(c.price)).sort((a, b) => b.price - a.price);
+
+  if (direction === 'bearish') {
+    const invalidPrice = smc.recentBearIr ? smc.recentBearIr.price : kl.pdHigh?.price;
+    if (Number.isFinite(invalidPrice) && cur > invalidPrice) {
+      const next = candidatesAbove.find(c => c.price > cur);
+      const nextText = next
+        ? `次の無効化ライン候補: ${next.label} ${fmtNum(next.price)}`
+        : '次の無効化ライン候補: なし（上位水準なし）';
+      return `${base}（突破済／現在値 ${fmtNum(cur)}。${nextText}）`;
+    }
+  } else {
+    const invalidPrice = smc.recentBullIr ? smc.recentBullIr.price : kl.pmLow?.price;
+    if (Number.isFinite(invalidPrice) && cur < invalidPrice) {
+      const next = candidatesBelow.find(c => c.price < cur);
+      const nextText = next
+        ? `次の無効化ライン候補: ${next.label} ${fmtNum(next.price)}`
+        : '次の無効化ライン候補: なし（下位水準なし）';
+      return `${base}（突破済／現在値 ${fmtNum(cur)}。${nextText}）`;
+    }
+  }
+  return base;
+}
+
+/** DOL名称末尾の括弧内価格を取り除く（価格の二重表示防止）。 */
+export function stripDolNamePrice(name) {
+  return String(name || '').replace(/\s*\([\d,]+(?:\.\d+)?\)\s*$/, '');
 }
 
 function getActiveChartBars() {
@@ -271,7 +383,13 @@ function renderDataQualityBanner(smc) {
     const detEl = document.getElementById('dataQualityDetail');
     if (sumEl) sumEl.textContent = notice.summary;
     if (detEl) detEl.textContent = notice.detail;
-    banner.title = `前後の営業日バーから飛んでいる平日（祝日含む）を欠落候補として検知しています。${notice.detail}`;
+    banner.open = notice.severity === 'warning';
+    banner.className = notice.severity === 'warning'
+      ? 'mt-2 px-3 py-1.5 rounded-lg bg-amber-950/35 border border-amber-500/35 text-[11px] text-amber-200'
+      : 'mt-2 px-3 py-1 rounded-lg bg-slate-900/50 border border-slate-800 text-[11px] text-slate-400';
+    banner.title = notice.severity === 'warning'
+      ? `祝日・休場日を除く連続5営業日以上の欠落を異常欠損として警告しています。${notice.detail}`
+      : `祝日・年末年始休場日は警告から除外しています。クリックで詳細を表示。${notice.detail}`;
   }
 }
 
@@ -375,6 +493,17 @@ export function renderAll(options = {}) {
     }
   }
 
+  // 統合ステータス（バイアスと一石三鳥が逆方向の場合のみ表示。判定は不変）
+  const integratedEl = document.getElementById('integratedStatusBadge');
+  if (integratedEl) {
+    const integrated = formatIntegratedStatus(smc);
+    integratedEl.classList.toggle('hidden', !integrated);
+    if (integrated) {
+      integratedEl.textContent = integrated.text;
+      integratedEl.className = `mt-2.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold leading-snug ${integrated.cls}`;
+    }
+  }
+
   // KPI 2: Draw on Liquidity
   const pDol = smc.dol.primary;
   const sDol = smc.dol.secondary;
@@ -385,14 +514,15 @@ export function renderAll(options = {}) {
   const dolPrimaryPrice = document.getElementById('dolPrimaryPrice');
   const dolDistEl = document.getElementById('dolPrimaryDist');
   const dolSecEl = document.getElementById('dolSecondaryNote');
-  if (dolPrimaryName) dolPrimaryName.textContent = pDol.name;
+  if (dolPrimaryName) dolPrimaryName.textContent = stripDolNamePrice(pDol.name);
   if (dolPrimaryPrice) dolPrimaryPrice.textContent = fmtNum(pDol.price);
   if (dolDistEl) {
     dolDistEl.textContent = `${fmtSigned(pDist)} (${fmtSigned(pDistPct)}%)`;
     dolDistEl.className = `font-mono-num text-xs ${pDist >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
   }
   if (dolSecEl) {
-    dolSecEl.textContent = `対抗レベル: ${sDol.name} ${fmtNum(sDol.price)} (${fmtSigned(sDistPct)}%)`;
+    dolSecEl.textContent = `対抗レベル: ${stripDolNamePrice(sDol.name)} ${fmtNum(sDol.price)} (${fmtSigned(sDistPct)}%)`;
+    dolSecEl.title = dolSecEl.textContent;
   }
 
   // KPI 3: Premium / Discount
@@ -556,10 +686,10 @@ export function renderAll(options = {}) {
   };
   setTxt('bearishProbTag', smc.scenarios.bearish.tag);
   setTxt('bearishScenarioBody', smc.scenarios.bearish.body);
-  setTxt('bearishInvalidation', smc.scenarios.bearish.invalidation);
+  setTxt('bearishInvalidation', formatInvalidationDisplay(smc, 'bearish'));
   setTxt('bullishProbTag', smc.scenarios.bullish.tag);
   setTxt('bullishScenarioBody', smc.scenarios.bullish.body);
-  setTxt('bullishInvalidation', smc.scenarios.bullish.invalidation);
+  setTxt('bullishInvalidation', formatInvalidationDisplay(smc, 'bullish'));
 
   // Confluence Strict Checklist (DECISIONS.md Phase 3 厳密判定) & Backtest Cache
   const backtest = ensureBacktest(state.data);

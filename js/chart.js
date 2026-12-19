@@ -202,13 +202,99 @@ const HTF_OVERLAY_STYLES = {
 };
 
 /**
+ * 水平線ラベルの衝突回避キュー。描画側は即時描画せず queueLabel で積み、
+ * 全レイヤー描画後に resolveAndDrawLabels で Y 方向に 15px 間隔を確保して描く。
+ */
+export function createLabelQueue(bounds = null) {
+  const q = [];
+  q.bounds = bounds;
+  return q;
+}
+
+export function queueLabel(queue, { text, x, y, color, bg = true, priority = 1 }) {
+  if (!queue || !text || !Number.isFinite(x) || !Number.isFinite(y)) return;
+  // プロット範囲外のラベルは持ち込まない（旧FVGラベルの上端溜まり防止）
+  if (queue.bounds && (y < queue.bounds.top || y > queue.bounds.bottom)) return;
+  queue.push({ text, x, y, color, bg, priority });
+}
+
+export function resolveLabelPositions(labels, measureWidth, bounds) {
+  const minGap = 15;
+  const items = (labels || []).map(l => ({
+    ...l,
+    width: measureWidth(l.text),
+    y: Math.min(Math.max(l.y, bounds.top + 10), bounds.bottom - 4),
+    x: Math.min(Math.max(l.x, bounds.left + 2), Math.max(bounds.left + 2, bounds.right - measureWidth(l.text) - 4))
+  }));
+  const xOverlaps = (a, b) => a.x < b.x + b.width + 6 && b.x < a.x + a.width + 6;
+
+  // 優先度の高いラベル（キー水準・IR）から配置し、収まらない低優先度は落とす
+  const order = [...items].sort((a, b) => (b.priority || 1) - (a.priority || 1) || a.y - b.y);
+  const placed = [];
+  for (const item of order) {
+    let y = item.y;
+    for (let iter = 0; iter < 60; iter++) {
+      const conflict = placed.find(pl => xOverlaps(item, pl) && Math.abs(pl.y - y) < minGap);
+      if (!conflict) break;
+      y = conflict.y + minGap;
+    }
+    if (y > bounds.bottom - 4) {
+      // 下に収まらなければ上方向を試す
+      y = item.y;
+      for (let iter = 0; iter < 60; iter++) {
+        const conflict = placed.find(pl => xOverlaps(item, pl) && Math.abs(pl.y - y) < minGap);
+        if (!conflict) break;
+        y = conflict.y - minGap;
+      }
+    }
+    if (y < bounds.top + 10 || y > bounds.bottom - 4) continue; // 配置不能は描画しない
+    item.y = y;
+    placed.push(item);
+  }
+  return placed.sort((a, b) => a.y - b.y);
+}
+
+function drawQueuedLabels(ctx, queue, geom) {
+  if (!queue || queue.length === 0) return;
+  const bounds = { left: geom.pad.left, right: geom.W - geom.pad.right, top: geom.pad.top, bottom: geom.H - geom.pad.bottom };
+  const resolved = resolveLabelPositions(queue, t => ctx.measureText(t).width, bounds);
+  ctx.save();
+  ctx.font = '10px "JetBrains Mono", monospace';
+  ctx.textAlign = 'left';
+  for (const l of resolved) {
+    if (l.bg) {
+      ctx.fillStyle = 'rgba(7, 11, 20, 0.88)';
+      ctx.fillRect(l.x - 3, l.y - 10, l.width + 6, 14);
+    }
+    ctx.fillStyle = l.color;
+    ctx.fillText(l.text, l.x, l.y);
+  }
+  ctx.restore();
+}
+
+/**
+ * X軸日付ラベルの間引き。最新ラベルを優先し、近すぎる直前ラベルを落とす。
+ */
+export function thinXAxisLabels(candidates, measureWidth, minExtraGap = 8) {
+  const items = (candidates || []).map(c => ({ ...c, width: measureWidth(c.text) }));
+  const kept = [];
+  // 最新（最後）を先に確保し、右から左へ間引く
+  for (let i = items.length - 1; i >= 0; i--) {
+    const c = items[i];
+    const conflict = kept.some(k => Math.abs(k.x - c.x) < (k.width + c.width) / 2 + minExtraGap);
+    if (!conflict) kept.push(c);
+  }
+  return kept.sort((a, b) => a.x - b.x);
+}
+
+/**
  * 上位足（週足・月足）の未埋め FVG および直近 IR を現在のチャートへオーバーレイ描画する。
  */
 function drawHtfFvgIrOverlay(ctx, htfStruct, tfKey, geom) {
   if (!htfStruct) return;
   const style = HTF_OVERLAY_STYLES[tfKey];
   if (!style) return;
-  const { allBars, pad, W, minP, maxP, yOf, xOfOrig } = geom;
+  const { allBars, pad, W, minP, maxP, yOf, xOfOrig, labelQueue } = geom;
 
   // 1. 未埋め・一部埋め上位足 FVG ゾーン
   const fvgs = htfStruct.unfilledFvgs || (htfStruct.fvgs || []).filter(f => f.status !== '全埋め');
@@ -247,8 +333,7 @@ function drawHtfFvgIrOverlay(ctx, htfStruct, tfKey, geom) {
     ctx.restore();
 
     const lbl = `${style.prefix} ${isBull ? 'Bull FVG' : 'Bear FVG'} ${fvg.date.slice(0, 7)} (${Math.round(fvg.fillPct)}%埋)`;
-    ctx.fillStyle = isBull ? style.bullText : style.bearText;
-    ctx.fillText(lbl, xStart + 6, yTop + 12);
+    queueLabel(labelQueue, { text: lbl, x: xStart + 6, y: yTop + 12, color: isBull ? style.bullText : style.bearText });
   });
 
   // 2. 直近の上位足 Immediate Rebalance (IR) ライン
@@ -276,13 +361,13 @@ function drawHtfFvgIrOverlay(ctx, htfStruct, tfKey, geom) {
 
     const stateTxt = ir.broken ? '突破' : (ir.held ? '有効' : '検証待');
     const lbl = `${style.prefix} ${isBull ? 'Bull IR' : 'Bear IR'} ${fmtNum(ir.price, 0)} (${stateTxt})`;
-    const tw = ctx.measureText(lbl).width;
-    const lx = xStart + 6;
-    const boxY = isBull ? y + 3 : y - 16;
-    ctx.fillStyle = 'rgba(7, 11, 20, 0.88)';
-    ctx.fillRect(lx - 3, boxY, tw + 6, 14);
-    ctx.fillStyle = isBull ? style.irBullText : style.irBearText;
-    ctx.fillText(lbl, lx, boxY + 10);
+    queueLabel(labelQueue, {
+      text: lbl,
+      x: xStart + 6,
+      y: isBull ? y + 13 : y - 6,
+      color: isBull ? style.irBullText : style.irBearText,
+      priority: 3
+    });
   });
 }
 
@@ -293,7 +378,7 @@ function drawHtfLiquidityOverlay(ctx, htfStruct, tfKey, geom) {
   if (!htfStruct || !htfStruct.swings) return;
   const style = HTF_OVERLAY_STYLES[tfKey];
   if (!style) return;
-  const { pad, W, minP, maxP, yOf } = geom;
+  const { pad, W, minP, maxP, yOf, labelQueue } = geom;
 
   // 可視レンジ内の未消化スイング高安（各最大直近3本）を描画
   const unsweptBsl = htfStruct.swings
@@ -318,8 +403,7 @@ function drawHtfLiquidityOverlay(ctx, htfStruct, tfKey, geom) {
     ctx.restore();
 
     const lbl = `${style.prefix} ${s.type} ${fmtNum(s.price, 0)} (${s.date.slice(2, 7)})`;
-    ctx.fillStyle = color;
-    ctx.fillText(lbl, pad.left + 6, s.type === 'BSL' ? y - 4 : y + 11);
+    queueLabel(labelQueue, { text: lbl, x: pad.left + 6, y: s.type === 'BSL' ? y - 4 : y + 11, color });
   });
 }
 
@@ -366,8 +450,10 @@ export function drawChart(canvas, smc, state) {
     minP = Math.min(minP, smc.activePd.low);
     maxP = Math.max(maxP, smc.activePd.high);
   }
-  const pPad = Math.max((maxP - minP) * 0.06, 50);
-  minP -= pPad;
+  const padRatio = timeframe === 'monthly' ? 0.10 : (timeframe === 'weekly' ? 0.08 : 0.06);
+  const pPad = Math.max((maxP - minP) * padRatio, 50);
+  // 月足は下端の Bull FVG 帯が見切れないよう下側マージンを厚くする
+  minP -= timeframe === 'monthly' ? pPad * 1.6 : pPad;
   maxP += pPad;
 
   const yOf = (p) => pad.top + ((maxP - p) / (maxP - minP)) * plotH;
@@ -399,8 +485,13 @@ export function drawChart(canvas, smc, state) {
     ctx.moveTo(pad.left, y);
     ctx.lineTo(W - pad.right, y);
     ctx.stroke();
-    ctx.fillText(fmtNum(p, 0), W - pad.right + 6, y + 3);
+    // 現在値タグと重なる右軸目盛りは省略する
+    if (Math.abs(y - yOf(smc.curPrice)) >= 12) {
+      ctx.fillText(fmtNum(p, 0), W - pad.right + 6, y + 3);
+    }
   }
+
+  const labelQueue = createLabelQueue({ top: pad.top, bottom: H - pad.bottom });
 
   // ---- Clipped Plot Area (layers + candles + markers) ----
   ctx.save();
@@ -434,12 +525,11 @@ export function drawChart(canvas, smc, state) {
     ctx.lineTo(W - pad.right, yEq);
     ctx.stroke();
     ctx.restore();
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillText('Eq 50%', pad.left + 6, yEq - 4);
+    queueLabel(labelQueue, { text: 'Eq 50%', x: pad.left + 6, y: yEq - 4, color: '#94a3b8', priority: 2 });
   }
 
   // Layer: Higher Timeframe Overlays (月足・週足 FVG/IR & 上位足 Liquidity)
-  const overlayGeom = { allBars, pad, W, minP, maxP, yOf, xOfOrig };
+  const overlayGeom = { allBars, pad, W, H, minP, maxP, yOf, xOfOrig, labelQueue };
   if (smc && smc.mtf) {
     if (timeframe === 'daily') {
       if (layers.monthlyFvgIr) {
@@ -498,8 +588,12 @@ export function drawChart(canvas, smc, state) {
         ctx.stroke();
         ctx.restore();
 
-        ctx.fillStyle = isBull ? '#6ee7b7' : '#fda4af';
-        ctx.fillText(`${isBull ? 'Bull FVG' : 'Bear FVG'} (${Math.round(fvg.fillPct)}%埋)`, xStart + 4, yTop + 11);
+        queueLabel(labelQueue, {
+          text: `${isBull ? 'Bull FVG' : 'Bear FVG'} (${Math.round(fvg.fillPct)}%埋)`,
+          x: xStart + 4,
+          y: yTop + 11,
+          color: isBull ? '#6ee7b7' : '#fda4af'
+        });
       }
     });
   }
@@ -521,8 +615,7 @@ export function drawChart(canvas, smc, state) {
       ctx.stroke();
       ctx.restore();
       const tw = ctx.measureText(item.tag).width;
-      ctx.fillStyle = item.color;
-      ctx.fillText(item.tag, W - pad.right - tw - 6, y - 4);
+      queueLabel(labelQueue, { text: item.tag, x: W - pad.right - tw - 6, y: y - 4, color: item.color, priority: 3 });
     });
   }
 
@@ -561,12 +654,13 @@ export function drawChart(canvas, smc, state) {
       ctx.stroke();
       ctx.restore();
       const tw = ctx.measureText(label).width;
-      const lx = W - pad.right - tw - 10;
-      const boxY = yOffset < 0 ? y - 16 : y + 2;
-      ctx.fillStyle = 'rgba(7, 11, 20, 0.85)';
-      ctx.fillRect(lx - 4, boxY, tw + 8, 14);
-      ctx.fillStyle = text;
-      ctx.fillText(label, lx, boxY + 10);
+      queueLabel(labelQueue, {
+        text: label,
+        x: W - pad.right - tw - 10,
+        y: yOffset < 0 ? y - 6 : y + 12,
+        color: text,
+        priority: 3
+      });
     });
   }
 
@@ -695,16 +789,18 @@ export function drawChart(canvas, smc, state) {
     ctx.restore();
   }
 
+  // 水平線ラベルを衝突回避して最前面に描画
+  drawQueuedLabels(ctx, labelQueue, { pad, W, H });
+
   ctx.restore(); // end plot clip
 
-  // X-axis date labels (時間足・表示本数に応じた書式)
+  // X-axis date labels (時間足・表示本数に応じた書式、右端の重なりは間引く)
   const labelStride = Math.max(1, Math.ceil(n / 8));
   ctx.fillStyle = '#64748b';
   ctx.font = '10px "JetBrains Mono", monospace';
+  const xCandidates = [];
   visibleBars.forEach((b, localIdx) => {
     if (localIdx % labelStride === 0 || localIdx === n - 1) {
-      const x = xOfOrig(vp.start + localIdx);
-      ctx.textAlign = 'center';
       let dateLbl;
       if (timeframe === 'monthly') {
         dateLbl = b.period || b.date.slice(0, 7);
@@ -713,9 +809,16 @@ export function drawChart(canvas, smc, state) {
       } else {
         dateLbl = n > 120 ? b.date.slice(2, 7) : b.date.slice(5);
       }
-      ctx.fillText(dateLbl, x, H - 8);
+      xCandidates.push({ text: dateLbl, x: xOfOrig(vp.start + localIdx) });
     }
   });
+  const xKept = thinXAxisLabels(xCandidates, t => ctx.measureText(t).width);
+  ctx.textAlign = 'center';
+  for (const c of xKept) {
+    const half = c.width / 2;
+    const cx = Math.min(Math.max(c.x, pad.left + half), W - pad.right + pad.right - half - 2);
+    ctx.fillText(c.text, cx, H - 8);
+  }
   ctx.textAlign = 'left';
 
   // Price tag on right axis

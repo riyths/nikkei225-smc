@@ -27,8 +27,11 @@ const FIXTURE_11_12 = JSON.parse(
 const FIXTURE_10_12 = JSON.parse(
   fs.readFileSync(path.join(__dirname, 'fixtures/nikkei225_2026_10_12.json'), 'utf8')
 ).data;
+// 本番データのスナップショット（2026-12-08 時点、最終足 provisional）。
+// nikkei225.json は毎日更新されるため、特定日時点の値を assert するテストは
+// ライブファイルではなくこのフィクスチャを読むこと（更新のたびに壊れるため）。
 const PROD_DATA = JSON.parse(
-  fs.readFileSync(path.join(__dirname, '../nikkei225.json'), 'utf8')
+  fs.readFileSync(path.join(__dirname, 'fixtures/nikkei225_prod_2026-12-08.json'), 'utf8')
 ).data;
 
 /**
@@ -191,10 +194,12 @@ test('TODO-3 欠落検知: 本番長期データおよび 2026-12-07 欠落合�
   assert.equal(novMonth.partial, true);
   assert.deepEqual(novMonth.missingDates, ['2026-11-03', '2026-11-23']);
 
-  // UI 向け品質表示文言にも直近欠落候補 (2026-11-23) が含まれること
+  // 本番データの欠落候補は全て祝日・休場日のため警告にはならず折りたたみ情報表示
   const notice = formatDataQualityNotice(mtfProd.dataQuality);
   assert.equal(notice.visible, true);
-  assert.ok(notice.summary.includes('2026-11-23'));
+  assert.equal(notice.severity, 'info');
+  assert.ok(notice.summary.includes('休場日'));
+  assert.equal(mtfProd.dataQuality.classification.nonHolidayDates.length, 0);
 
   // 1-b) 本番データから 2026-12-07 を抜いたケース（12-04 確定 → 12-08 provisional）で 2026-12-07 欠落を検知すること
   const prodWithout1207 = PROD_DATA.filter(b => b.date !== '2026-12-07');
